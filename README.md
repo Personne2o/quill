@@ -1,4 +1,4 @@
-# Plume
+# Quill
 
 Une page, votre texte, rien d'autre. Écrite en Rust avec [egui](https://github.com/emilk/egui).
 
@@ -20,7 +20,7 @@ Sur Mac, remplacez Ctrl par Cmd. Aide : Cmd + I. Plein écran : Ctrl + Cmd + F. 
 | F11 | Plein écran |
 | F1 | Aide |
 
-Le brouillon et les réglages sont dans `%APPDATA%\Plume` (Windows), `~/Library/Application Support/Plume` (Mac) ou `~/.local/share/Plume` (Linux).
+Le brouillon et les réglages sont dans `%APPDATA%\Quill` (Windows), `~/Library/Application Support/Quill` (Mac) ou `~/.local/share/Quill` (Linux).
 
 ## Compiler
 
@@ -29,5 +29,5 @@ Tests : `cargo test`.
 
 La police Literata (`assets/`) est distribuée sous licence SIL OFL 1.1.
 
-Sur Mac, `macos/creer-app.sh target/release/plume .` assemble ensuite `Plume.app`.
+Sur Mac, `macos/creer-app.sh target/release/quill .` assemble ensuite `Quill.app`.
 Pour une puce Intel depuis un autre type de Mac : `cargo build --release --target x86_64-apple-darwin`.

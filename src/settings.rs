@@ -1,4 +1,4 @@
-//! Ce que Plume retient d'une fois sur l'autre, dans un petit fichier « clé=valeur ».
+//! Ce que Quill retient d'une fois sur l'autre, dans un petit fichier « clé=valeur ».
 
 use crate::document::write_atomic;
 use std::path::{Path, PathBuf};
@@ -54,6 +54,17 @@ impl Settings {
 
 /// Dossier des réglages et du brouillon.
 pub fn data_dir() -> PathBuf {
+    let base = base_dir();
+    let dir = base.join("Quill");
+    // L'application s'appelait Plume : on reprend ses brouillons et ses réglages.
+    let old = base.join("Plume");
+    if !dir.exists() && old.is_dir() && fs::rename(&old, &dir).is_err() {
+        return old;
+    }
+    dir
+}
+
+fn base_dir() -> PathBuf {
     let var = |name| env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     if cfg!(windows) {
         var("APPDATA")
@@ -63,7 +74,6 @@ pub fn data_dir() -> PathBuf {
         var("XDG_DATA_HOME").or_else(|| var("HOME").map(|h| h.join(".local/share")))
     }
     .unwrap_or_else(env::temp_dir)
-    .join("Plume")
 }
 
 #[cfg(test)]
@@ -72,7 +82,7 @@ mod tests {
 
     #[test]
     fn round_trip_and_bad_values() {
-        let p = env::temp_dir().join(format!("plume-settings-{}", std::process::id()));
+        let p = env::temp_dir().join(format!("quill-settings-{}", std::process::id()));
         let s = Settings { dark: Some(true), size: 24.0, last: Some("/a=b/été.txt".into()) };
         s.save(&p).unwrap();
         assert_eq!(Settings::load(&p), s);

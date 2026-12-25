@@ -1679,15 +1679,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
-name = "plume"
-version = "0.1.0"
-dependencies = [
- "eframe",
- "rfd",
- "winresource",
-]
-
-[[package]]
 name = "png"
 version = "0.18.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1787,6 +1778,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e660451e55124f798a69a5af3f49ccfbefbd41910eefd25caf2393e1f3473ec1"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "quill"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "rfd",
+ "winresource",
 ]
 
 [[package]]

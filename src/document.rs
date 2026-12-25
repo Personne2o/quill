@@ -154,7 +154,7 @@ mod tests {
     use super::*;
 
     fn dir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("plume-test-{}-{name}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("quill-test-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d

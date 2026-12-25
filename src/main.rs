@@ -46,7 +46,7 @@ const HELP: &[(&str, &str)] = if MAC {
 };
 
 fn main() -> eframe::Result {
-    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/plume.png"))
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/quill.png"))
         .expect("icône intégrée valide");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -55,10 +55,10 @@ fn main() -> eframe::Result {
             .with_min_inner_size([360.0, 240.0]),
         ..Default::default()
     };
-    eframe::run_native("Plume", options, Box::new(|cc| Ok(Box::new(Plume::new(&cc.egui_ctx)?))))
+    eframe::run_native("Quill", options, Box::new(|cc| Ok(Box::new(Quill::new(&cc.egui_ctx)?))))
 }
 
-struct Plume {
+struct Quill {
     dir: PathBuf,
     settings: Settings,
     doc: Document,
@@ -73,7 +73,7 @@ struct Plume {
     help: bool,
 }
 
-impl Plume {
+impl Quill {
     fn new(ctx: &egui::Context) -> std::io::Result<Self> {
         style(ctx);
         let dir = settings::data_dir();
@@ -407,7 +407,7 @@ impl Plume {
     }
 }
 
-impl eframe::App for Plume {
+impl eframe::App for Quill {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.shortcuts(&ctx, frame);
@@ -477,7 +477,7 @@ impl eframe::App for Plume {
             }
         }
 
-        let title = format!("{} — Plume", self.doc.title());
+        let title = format!("{} — Quill", self.doc.title());
         if ctx.input(|i| i.viewport().title.as_deref() != Some(&title)) {
             ctx.send_viewport_cmd(ViewportCommand::Title(title));
         }
@@ -570,7 +570,7 @@ fn ask(frame: &eframe::Frame, question: &str, [first, second, cancel]: [&str; 3]
     use rfd::{MessageButtons, MessageDialogResult as R};
     let result = rfd::MessageDialog::new()
         .set_parent(frame)
-        .set_title("Plume")
+        .set_title("Quill")
         .set_description(question)
         .set_buttons(MessageButtons::YesNoCancelCustom(first.into(), second.into(), cancel.into()))
         .show();
