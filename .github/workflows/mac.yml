@@ -1,0 +1,55 @@
+name: Mac Intel
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - name: Assembler Plume.app
+        run: |
+          mkdir dist
+          macos/creer-app.sh target/release/plume dist
+          plutil -lint dist/Plume.app/Contents/Info.plist
+          codesign --force --deep -s - dist/Plume.app
+          codesign --verify --strict dist/Plume.app
+          ditto -c -k --keepParent dist/Plume.app dist/Plume-Mac-Intel.zip
+      - name: Lancer, écrire, quitter, rouvrir
+        run: |
+          mkdir captures
+          data="$HOME/Library/Application Support/Plume"
+          mkdir -p "$data"
+          printf 'Bonjour depuis un Mac Intel, été compris.' > "$data/brouillon.txt"
+          open dist/Plume.app; sleep 8
+          pgrep -x plume
+          screencapture -x captures/1-ouverture.png
+          osascript -e 'tell application "System Events" to keystroke " Et la suite."' || echo "::warning::frappe simulée refusée"
+          sleep 3
+          screencapture -x captures/2-frappe.png
+          osascript -e 'tell application "System Events" to keystroke "i" using command down' || true
+          sleep 2
+          screencapture -x captures/3-aide.png
+          osascript -e 'tell application "Plume" to quit' || true
+          sleep 3
+          if pgrep -x plume; then echo "::error::Plume ne se ferme pas"; exit 1; fi
+          cat "$data/brouillon.txt"; echo; cat "$data/reglages.txt"
+          open dist/Plume.app; sleep 5; pgrep -x plume
+          screencapture -x captures/4-reouverture.png
+      - if: always()
+        run: ls -t ~/Library/Logs/DiagnosticReports/plume* 2>/dev/null | head -1 | xargs -I{} head -c 6000 {}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: plume-mac-intel
+          path: |
+            dist/Plume-Mac-Intel.zip
+            captures

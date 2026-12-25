@@ -1,0 +1,584 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod document;
+mod settings;
+
+use document::{Document, SaveError, count_words};
+use eframe::egui::{self, Align, Align2, Color32, FontId, Key, Modifiers, ViewportCommand, vec2};
+use settings::Settings;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// On enregistre après cette pause dans la frappe…
+const IDLE: Duration = Duration::from_millis(800);
+/// … et au plus tard après ce délai si la frappe ne s'arrête pas.
+const MAX_WAIT: Duration = Duration::from_secs(10);
+
+const MAC: bool = cfg!(target_os = "macos");
+
+/// Raccourci pour l'aide : sur Mac, F1 règle d'abord la luminosité.
+const HELP_KEY: &str = if MAC { "Cmd + I" } else { "F1" };
+
+const HELP: &[(&str, &str)] = if MAC {
+    &[
+        ("Cmd + N", "Nouveau texte"),
+        ("Cmd + O", "Ouvrir"),
+        ("Cmd + S", "Enregistrer"),
+        ("Cmd + Maj + S", "Enregistrer sous"),
+        ("Cmd + Z / Maj + Z", "Annuler / rétablir"),
+        ("Cmd + D", "Clair / sombre"),
+        ("Cmd + + / − / 0", "Taille du texte"),
+        ("Ctrl + Cmd + F", "Plein écran"),
+        ("Cmd + I", "Afficher ou fermer cette aide"),
+    ]
+} else {
+    &[
+        ("Ctrl + N", "Nouveau texte"),
+        ("Ctrl + O", "Ouvrir"),
+        ("Ctrl + S", "Enregistrer"),
+        ("Ctrl + Maj + S", "Enregistrer sous"),
+        ("Ctrl + Z / Y", "Annuler / rétablir"),
+        ("Ctrl + D", "Clair / sombre"),
+        ("Ctrl + + / − / 0", "Taille du texte"),
+        ("F11", "Plein écran"),
+        ("F1", "Afficher ou fermer cette aide"),
+    ]
+};
+
+fn main() -> eframe::Result {
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/plume.png"))
+        .expect("icône intégrée valide");
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_icon(icon)
+            .with_inner_size([960.0, 720.0])
+            .with_min_inner_size([360.0, 240.0]),
+        ..Default::default()
+    };
+    eframe::run_native("Plume", options, Box::new(|cc| Ok(Box::new(Plume::new(&cc.egui_ctx)?))))
+}
+
+struct Plume {
+    dir: PathBuf,
+    settings: Settings,
+    doc: Document,
+    /// Change à chaque document, pour ne pas mélanger curseurs et annulations.
+    doc_id: u64,
+    words: usize,
+    first_edit: Option<Instant>,
+    last_edit: Option<Instant>,
+    /// Vrai pendant la frappe : la ligne du bas s'efface.
+    typing: bool,
+    message: Option<String>,
+    help: bool,
+}
+
+impl Plume {
+    fn new(ctx: &egui::Context) -> std::io::Result<Self> {
+        style(ctx);
+        let dir = settings::data_dir();
+        let mut settings = Settings::load(&dir.join("reglages.txt"));
+        if let Some(dark) = settings.dark {
+            ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
+        }
+        // Un fichier passé en argument (« Ouvrir avec ») l'emporte sur le dernier ouvert.
+        let wanted = std::env::args_os().nth(1).map(PathBuf::from).or(settings.last.take());
+        let mut message = None;
+        let opened = wanted.and_then(|p| {
+            Document::open(&p).map_err(|e| message = Some(open_error(&p, &e))).ok()
+        });
+        let doc = match opened {
+            Some(doc) => doc,
+            None => Document::draft(&dir.join("brouillon.txt"))?,
+        };
+        let mut app = Self {
+            dir,
+            settings,
+            words: count_words(&doc.text),
+            doc,
+            doc_id: 0,
+            first_edit: None,
+            last_edit: None,
+            typing: false,
+            message,
+            help: false,
+        };
+        app.remember();
+        Ok(app)
+    }
+
+    fn draft_path(&self) -> PathBuf {
+        self.dir.join("brouillon.txt")
+    }
+
+    /// Retient les réglages et le fichier courant.
+    fn remember(&mut self) {
+        self.settings.last = (!self.doc.is_draft()).then(|| self.doc.path().to_owned());
+        if let Err(e) = self.settings.save(&self.dir.join("reglages.txt")) {
+            self.message = Some(format!("Réglages non enregistrés : {e}"));
+        }
+    }
+
+    fn show(&mut self, doc: Document) {
+        self.words = count_words(&doc.text);
+        self.doc = doc;
+        self.doc_id += 1;
+        self.first_edit = None;
+        self.last_edit = None;
+        self.message = None;
+        self.remember();
+    }
+
+    /// Enregistre sans rien demander. Renvoie faux si le texte n'est pas sur le disque.
+    fn autosave(&mut self) -> bool {
+        self.first_edit = None;
+        self.last_edit = None;
+        if !self.doc.dirty {
+            return true;
+        }
+        match self.doc.save() {
+            Ok(()) => {
+                self.message = None;
+                true
+            }
+            Err(e) => {
+                self.message = Some(match e {
+                    SaveError::Conflict => format!(
+                        "Non enregistré : le fichier a été modifié ailleurs. {}+S pour choisir.",
+                        if MAC { "Cmd" } else { "Ctrl" }
+                    ),
+                    SaveError::Io(e) => format!("Non enregistré : {e}"),
+                });
+                false
+            }
+        }
+    }
+
+    /// Ctrl+S.
+    fn save(&mut self, frame: &eframe::Frame) -> bool {
+        if self.doc.is_draft() {
+            return self.save_as(frame);
+        }
+        // `save` et non `autosave` : on vérifie le disque même sans modification.
+        match self.doc.save() {
+            Ok(()) => {
+                self.message = Some("Enregistré".to_owned());
+                true
+            }
+            Err(SaveError::Io(e)) => {
+                self.message = Some(format!("Non enregistré : {e}"));
+                false
+            }
+            Err(SaveError::Conflict) => {
+                let answer = ask(
+                    frame,
+                    "Ce fichier a été modifié par un autre programme. Le remplacer par votre version ?",
+                    ["Remplacer", "Enregistrer sous", "Annuler"],
+                );
+                match answer {
+                    Answer::First => match self.doc.overwrite() {
+                        Ok(()) => {
+                            self.message = Some("Enregistré".to_owned());
+                            true
+                        }
+                        Err(e) => {
+                            self.message = Some(format!("Non enregistré : {e}"));
+                            false
+                        }
+                    },
+                    Answer::Second => self.save_as(frame),
+                    Answer::Cancel => false,
+                }
+            }
+        }
+    }
+
+    fn save_as(&mut self, frame: &eframe::Frame) -> bool {
+        let was_draft = self.doc.is_draft();
+        let name = if was_draft { "Sans titre.txt".to_owned() } else { self.doc.title() };
+        let Some(path) = save_dialog(frame).set_file_name(name).save_file() else {
+            return false;
+        };
+        if let Err(e) = self.doc.save_as(&path) {
+            self.message = Some(format!("Non enregistré : {e}"));
+            return false;
+        }
+        self.message = Some("Enregistré".to_owned());
+        if was_draft {
+            self.clear_draft();
+        }
+        self.remember();
+        true
+    }
+
+    fn clear_draft(&mut self) {
+        if let Err(e) = document::write_atomic(&self.draft_path(), "") {
+            self.message = Some(format!("Le brouillon n'a pas pu être vidé : {e}"));
+        }
+    }
+
+    /// Met le texte courant à l'abri avant de passer à un autre. Faux : on reste ici.
+    fn leave(&mut self, frame: &eframe::Frame) -> bool {
+        if !self.doc.is_draft() {
+            return self.autosave() || self.save(frame);
+        }
+        if self.doc.text.trim().is_empty() {
+            return true;
+        }
+        match ask(
+            frame,
+            "Ce brouillon n'a pas de nom. L'enregistrer avant de continuer ?",
+            ["Enregistrer", "Supprimer le brouillon", "Annuler"],
+        ) {
+            Answer::First => self.save_as(frame),
+            Answer::Second => {
+                self.clear_draft();
+                true
+            }
+            Answer::Cancel => false,
+        }
+    }
+
+    fn new_text(&mut self, frame: &eframe::Frame) {
+        if self.leave(frame) {
+            match Document::draft(&self.draft_path()) {
+                Ok(doc) => self.show(doc),
+                Err(e) => self.message = Some(format!("Brouillon illisible : {e}")),
+            }
+        }
+    }
+
+    fn open(&mut self, frame: &eframe::Frame) {
+        // On choisit et on lit d'abord : un échec ne doit rien coûter au texte en cours.
+        let Some(path) = open_dialog(frame).pick_file() else { return };
+        if let Err(e) = Document::open(&path) {
+            self.message = Some(open_error(&path, &e));
+            return;
+        }
+        if self.leave(frame) {
+            // Relu après `leave`, qui a pu enregistrer dans ce même fichier.
+            match Document::open(&path) {
+                Ok(doc) => self.show(doc),
+                Err(e) => self.message = Some(open_error(&path, &e)),
+            }
+        }
+    }
+
+    fn shortcuts(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        // AltGr vaut Ctrl+Alt sous Windows : sans ce filtre, taper @ ou } en AZERTY
+        // déclencherait des raccourcis.
+        let pressed = |key| {
+            ctx.input_mut(|i| !i.modifiers.alt && i.consume_key(Modifiers::COMMAND, key))
+        };
+        let shift = ctx.input(|i| i.modifiers.shift);
+        if pressed(Key::N) {
+            self.new_text(frame);
+        }
+        if pressed(Key::O) {
+            self.open(frame);
+        }
+        if pressed(Key::S) {
+            if shift { self.save_as(frame) } else { self.save(frame) };
+        }
+        if pressed(Key::D) {
+            let dark = ctx.theme() == egui::Theme::Light;
+            ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
+            self.settings.dark = Some(dark);
+            self.remember();
+        }
+        let size = self.settings.size;
+        let new_size = if pressed(Key::Plus) || pressed(Key::Equals) {
+            size + 2.0
+        } else if pressed(Key::Minus) {
+            size - 2.0
+        } else if pressed(Key::Num0) {
+            settings::DEFAULT_SIZE
+        } else {
+            size
+        }
+        .clamp(*settings::SIZES.start(), *settings::SIZES.end());
+        if new_size != size {
+            self.settings.size = new_size;
+            self.remember();
+        }
+        if MAC && pressed(Key::W) {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+        let key = |key| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key));
+        if key(Key::F1) || (MAC && pressed(Key::I)) {
+            self.help = !self.help;
+        }
+        let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+        let mac_full = MAC
+            && ctx.input(|i| i.modifiers.mac_cmd && i.modifiers.ctrl && i.key_pressed(Key::F));
+        if key(Key::F11) || mac_full {
+            ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!full));
+        }
+        if (self.help || full) && key(Key::Escape) {
+            if self.help {
+                self.help = false;
+            } else {
+                ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+            }
+        }
+    }
+
+    fn page(&mut self, ui: &mut egui::Ui) {
+        let size = self.settings.size;
+        let font = FontId::proportional(size);
+        let ink = ui.visuals().text_color();
+        let height = ui.available_height();
+        let id = egui::Id::unique("texte").with(self.doc_id);
+
+        let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap: f32| {
+            let mut job = egui::text::LayoutJob::simple(
+                text.as_str().to_owned(),
+                FontId::proportional(size),
+                ink,
+                wrap,
+            );
+            job.sections[0].format.line_height = Some((size * 1.6).round());
+            ui.fonts_mut(|f| f.layout_job(job))
+        };
+
+        egui::ScrollArea::vertical().id_salt(id).auto_shrink(false).show(ui, |ui| {
+            // Environ 65 caractères par ligne, la longueur la plus confortable à lire.
+            let width = (size * 32.0).min(ui.available_width() - 48.0);
+            let side = ((ui.available_width() - width) / 2.0).max(0.0);
+            let top = (height * 0.12).round();
+            ui.add_space(top);
+            ui.horizontal_top(|ui| {
+                ui.add_space(side);
+                let output = egui::TextEdit::multiline(&mut self.doc.text)
+                    .id(id)
+                    .font(font.clone())
+                    .hint_text(egui::RichText::new("Écrivez…").font(font).color(ui.visuals().weak_text_color()))
+                    .frame(egui::Frame::NONE)
+                    .margin(egui::Margin::ZERO)
+                    .desired_width(width)
+                    .min_size(vec2(width, height * 0.45))
+                    .layouter(&mut layouter)
+                    .show(ui);
+                let response = &output.response.response;
+                // Rien d'autre à l'écran : le texte garde toujours le clavier.
+                if !response.has_focus() {
+                    response.request_focus();
+                }
+                if response.changed() {
+                    let now = Instant::now();
+                    self.doc.dirty = true;
+                    self.words = count_words(&self.doc.text);
+                    self.first_edit.get_or_insert(now);
+                    self.last_edit = Some(now);
+                    self.typing = true;
+                    if self.message.as_deref() == Some("Enregistré") {
+                        self.message = None;
+                    }
+                    // La ligne en cours ne colle jamais au bas de la fenêtre.
+                    if let Some(range) = output.cursor_range {
+                        let cursor = output
+                            .galley
+                            .pos_from_cursor(range.primary)
+                            .translate(output.galley_pos.to_vec2());
+                        ui.scroll_to_rect(cursor.expand2(vec2(0.0, height * 0.25)), None);
+                    }
+                }
+            });
+            ui.add_space(height * 0.4);
+        });
+    }
+
+    fn status(&self, ui: &mut egui::Ui) {
+        // Un message d'erreur reste visible ; le reste s'efface pendant la frappe.
+        let quiet = ui.ctx().animate_bool(egui::Id::unique("discret"), self.typing);
+        let weak = ui.visuals().weak_text_color();
+        let rect = ui.max_rect().shrink2(vec2(20.0, 0.0));
+        let font = FontId::proportional(13.0);
+        let (left, color) = match &self.message {
+            Some(m) => (m.clone(), ui.visuals().text_color()),
+            None => (self.doc.title(), weak.gamma_multiply(1.0 - quiet)),
+        };
+        let faded = weak.gamma_multiply(1.0 - quiet);
+        let painter = ui.painter();
+        painter.text(rect.left_center(), Align2::LEFT_CENTER, left, font.clone(), color);
+        let plural = if self.words > 1 { "s" } else { "" };
+        let right = format!("{} mot{plural}   ·   {HELP_KEY} : aide", self.words);
+        painter.text(rect.right_center(), Align2::RIGHT_CENTER, right, font, faded);
+    }
+}
+
+impl eframe::App for Plume {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.shortcuts(&ctx, frame);
+
+        if ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
+            self.typing = false;
+        }
+
+        let paper = ui.visuals().panel_fill;
+        egui::Panel::bottom("bas")
+            .exact_size(36.0)
+            .show_separator_line(false)
+            .frame(egui::Frame::NONE.fill(paper))
+            .show(ui, |ui| self.status(ui));
+        egui::CentralPanel::no_frame()
+            .frame(egui::Frame::NONE.fill(paper))
+            .show(ui, |ui| self.page(ui));
+
+        if self.help {
+            egui::Window::new("aide")
+                .title_bar(false)
+                .resizable(false)
+                .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+                .frame(egui::Frame::popup(ui.style()).inner_margin(28.0))
+                .show(&ctx, |ui| {
+                    egui::Grid::new("raccourcis").spacing([36.0, 12.0]).show(ui, |ui| {
+                        for (keys, what) in HELP {
+                            ui.label(*keys);
+                            ui.weak(*what);
+                            ui.end_row();
+                        }
+                    });
+                    ui.add_space(16.0);
+                    ui.with_layout(egui::Layout::top_down(Align::Min), |ui| {
+                        ui.weak("Votre texte s'enregistre tout seul.");
+                    });
+                });
+        }
+
+        if let (Some(first), Some(last)) = (self.first_edit, self.last_edit) {
+            let wait = IDLE
+                .saturating_sub(last.elapsed())
+                .min(MAX_WAIT.saturating_sub(first.elapsed()));
+            if wait.is_zero() {
+                self.autosave();
+            } else {
+                ctx.request_repaint_after(wait);
+            }
+        }
+
+        if ctx.input(|i| i.viewport().close_requested()) && !self.autosave() {
+            let answer = ask(
+                frame,
+                "Vos dernières modifications n'ont pas pu être enregistrées.",
+                ["Enregistrer sous", "Quitter sans enregistrer", "Annuler"],
+            );
+            let quit = match answer {
+                Answer::First => self.save_as(frame),
+                Answer::Second => {
+                    self.doc.dirty = false;
+                    true
+                }
+                Answer::Cancel => false,
+            };
+            if !quit {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            }
+        }
+
+        let title = format!("{} — Plume", self.doc.title());
+        if ctx.input(|i| i.viewport().title.as_deref() != Some(&title)) {
+            ctx.send_viewport_cmd(ViewportCommand::Title(title));
+        }
+    }
+
+    /// Cmd+Q ou l'arrêt de l'ordinateur ferment sans passer par la fenêtre : dernière
+    /// occasion d'enregistrer. À défaut, une copie de secours rouvrira la prochaine fois.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if self.autosave() {
+            return;
+        }
+        let secs = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs());
+        let name = format!("secours-{secs}-{}", self.doc.title());
+        if self.doc.save_as(&self.dir.join(name)).is_ok() {
+            self.remember();
+        }
+    }
+}
+
+fn style(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let literata = egui::FontData::from_static(include_bytes!("../assets/Literata.ttf"));
+    fonts.font_data.insert("literata".into(), literata.into());
+    fonts
+        .families
+        .entry(egui::FontFamily::Proportional)
+        .or_default()
+        .insert(0, "literata".into());
+    ctx.set_fonts(fonts);
+    // Ctrl + et − règlent la taille du texte, pas l'échelle de toute la fenêtre.
+    ctx.options_mut(|o| o.zoom_with_keyboard = false);
+
+    let themes = [
+        (egui::Theme::Light, 0xFA_F8_F3, 0x2B_29_26, 0x77_72_6A, 0xD9_E4_EC),
+        (egui::Theme::Dark, 0x1B_1B_1A, 0xD2_CE_C5, 0x8C_88_80, 0x38_48_54),
+    ];
+    for (theme, paper, ink, weak, selection) in themes {
+        ctx.style_mut_of(theme, |s| {
+            let v = &mut s.visuals;
+            v.panel_fill = rgb(paper);
+            v.window_fill = rgb(paper);
+            v.override_text_color = Some(rgb(ink));
+            v.weak_text_color = Some(rgb(weak));
+            v.selection.bg_fill = rgb(selection);
+            v.selection.stroke.color = rgb(ink);
+            v.text_cursor.stroke = egui::Stroke::new(2.0, rgb(ink));
+        });
+    }
+}
+
+fn rgb(hex: u32) -> Color32 {
+    let [_, r, g, b] = hex.to_be_bytes();
+    Color32::from_rgb(r, g, b)
+}
+
+fn open_error(path: &Path, e: &std::io::Error) -> String {
+    let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+    if e.kind() == std::io::ErrorKind::InvalidData {
+        format!("{name} n'est pas un fichier texte UTF-8.")
+    } else {
+        format!("Impossible d'ouvrir {name} : {e}")
+    }
+}
+
+fn dialog(frame: &eframe::Frame) -> rfd::FileDialog {
+    rfd::FileDialog::new().set_parent(frame)
+}
+
+fn open_dialog(frame: &eframe::Frame) -> rfd::FileDialog {
+    // macOS ne connaît pas « * » : sans filtre, tout y est déjà proposé.
+    if MAC {
+        dialog(frame)
+    } else {
+        save_dialog(frame)
+    }
+}
+
+fn save_dialog(frame: &eframe::Frame) -> rfd::FileDialog {
+    let dialog = dialog(frame).add_filter("Texte", &["txt", "md"]);
+    if MAC { dialog } else { dialog.add_filter("Tous les fichiers", &["*"]) }
+}
+
+enum Answer {
+    First,
+    Second,
+    Cancel,
+}
+
+fn ask(frame: &eframe::Frame, question: &str, [first, second, cancel]: [&str; 3]) -> Answer {
+    use rfd::{MessageButtons, MessageDialogResult as R};
+    let result = rfd::MessageDialog::new()
+        .set_parent(frame)
+        .set_title("Plume")
+        .set_description(question)
+        .set_buttons(MessageButtons::YesNoCancelCustom(first.into(), second.into(), cancel.into()))
+        .show();
+    match result {
+        R::Yes => Answer::First,
+        R::No => Answer::Second,
+        R::Custom(s) if s == first => Answer::First,
+        R::Custom(s) if s == second => Answer::Second,
+        _ => Answer::Cancel,
+    }
+}
