@@ -270,6 +270,13 @@ impl Quill {
         let pressed = |key| {
             ctx.input_mut(|i| !i.modifiers.alt && i.consume_key(Modifiers::COMMAND, key))
         };
+        ctx.input(|i| {
+            for e in &i.events {
+                if let egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::Ime(_) = e {
+                    eprintln!("EV {e:?} mods={:?}", i.modifiers);
+                }
+            }
+        });
         let shift = ctx.input(|i| i.modifiers.shift);
         if pressed(Key::N) {
             self.new_text(frame);
@@ -307,6 +314,7 @@ impl Quill {
         let key = |key| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key));
         if key(Key::F1) || (MAC && pressed(Key::I)) {
             self.help = !self.help;
+            eprintln!("AIDE {}", self.help);
         }
         let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
         let mac_full = MAC

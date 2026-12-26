@@ -1,64 +1,32 @@
-name: Mac Intel
-on:
-  push:
-  workflow_dispatch:
+name: Essai raccourcis
+on: push
 permissions:
-  contents: write # pour déposer le brouillon de version
+  contents: write
 jobs:
   mac:
     runs-on: macos-15-intel
     timeout-minutes: 20
-    env:
-      MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
       - uses: actions/checkout@v4
-      - run: rustup update stable --no-self-update && rustup default stable
-      - run: cargo test --release --locked
-      - run: cargo build --release --locked
-      - name: Assembler Quill.app
-        run: |
-          mkdir dist
-          macos/creer-app.sh target/release/quill dist
-          plutil -lint dist/Quill.app/Contents/Info.plist
+      - run: cargo build --locked
+      - run: |
+          mkdir dist captures; macos/creer-app.sh target/debug/quill dist
           codesign --force --deep -s - dist/Quill.app
-          codesign --verify --strict dist/Quill.app
-          ditto -c -k --keepParent dist/Quill.app dist/Quill-Mac-Intel.zip
-      - name: Lancer, écrire, quitter, rouvrir
-        run: |
-          mkdir captures
-          data="$HOME/Library/Application Support/Quill"
-          mkdir -p "$data"
-          printf 'Bonjour depuis un Mac Intel, été compris.' > "$data/brouillon.txt"
-          open dist/Quill.app; sleep 8
-          pgrep -x quill
-          screencapture -x captures/1-ouverture.png
-          osascript -e 'tell application "System Events" to keystroke " Et la suite."' || echo "::warning::frappe simulée refusée"
-          sleep 3
-          screencapture -x captures/2-frappe.png
-          osascript -e 'tell application "System Events" to keystroke "i" using command down' || true
-          sleep 2
-          screencapture -x captures/3-aide.png
-          osascript -e 'tell application "Quill" to quit' || true
-          sleep 3
-          if pgrep -x quill; then echo "::error::Quill ne se ferme pas"; exit 1; fi
-          cat "$data/brouillon.txt"; echo; cat "$data/reglages.txt"
-          open dist/Quill.app; sleep 5; pgrep -x quill
-          screencapture -x captures/4-reouverture.png
-      - if: always()
-        run: ls -t ~/Library/Logs/DiagnosticReports/quill* 2>/dev/null | head -1 | xargs -I{} head -c 6000 {}
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: quill-mac-intel
-          path: |
-            dist/Quill-Mac-Intel.zip
-            captures
-      - name: Déposer un brouillon de version (lancement manuel)
-        if: github.event_name == 'workflow_dispatch'
-        env:
+          open --stderr "$PWD/err.txt" dist/Quill.app; sleep 8
+          k() { echo "== $1" >> err.txt; osascript -e "tell application \"System Events\" to $1" || true; sleep 2; screencapture -x "captures/$2.png"; }
+          k 'keystroke "abc"' 1-abc
+          k 'keystroke "i" using command down' 2-cmd-i
+          k 'key code 34 using command down' 3-code-i
+          k 'key code 122' 4-f1
+          k 'key code 53' 5-echap
+          k 'keystroke "d" using command down' 6-cmd-d
+          k 'keystroke "+" using command down' 7-plus
+          k 'keystroke "f" using {command down, control down}' 8-plein-ecran
+          k 'keystroke "f" using {command down, control down}' 9-retour
+          k 'keystroke "s" using command down' 10-cmd-s
+          k 'key code 53' 11-echap
+          k 'keystroke "w" using command down' 12-cmd-w
+          cat err.txt; pgrep -x quill || echo FERME
+      - env:
           GH_TOKEN: ${{ github.token }}
-        run: >
-          gh release create "mac-${{ github.run_number }}" --draft
-          --target "$GITHUB_SHA" --title "Quill pour Mac Intel"
-          --notes "Compilé et essayé sur un Mac Intel."
-          dist/Quill-Mac-Intel.zip captures/*.png
+        run: gh release create "essai-${{ github.run_number }}" --draft --target "$GITHUB_SHA" --title essai --notes essai captures/*.png
