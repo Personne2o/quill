@@ -3,7 +3,7 @@ on:
   push:
   workflow_dispatch:
 permissions:
-  contents: write # pour déposer le brouillon de version
+  contents: read
 jobs:
   mac:
     runs-on: macos-15-intel
@@ -60,12 +60,3 @@ jobs:
           path: |
             dist/Quill-Mac-Intel.zip
             captures
-      - name: Déposer un brouillon de version (lancement manuel)
-        if: github.event_name == 'workflow_dispatch'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: >
-          gh release create "mac-${{ github.run_number }}" --draft
-          --target "$GITHUB_SHA" --title "Quill pour Mac Intel"
-          --notes "Compilé et essayé sur un Mac Intel."
-          dist/Quill-Mac-Intel.zip captures/*.png
