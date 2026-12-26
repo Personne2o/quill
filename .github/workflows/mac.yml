@@ -83,6 +83,14 @@ jobs:
             screencapture -x "captures/9-menu-$sorte.png"
             /tmp/clic $((x + 25)) $((y + 51)) gauche; sleep 2
             screencapture -x "captures/9-corrige-$sorte.png"
+            if [ $sorte = droit ]; then
+              osascript -e 'tell application "System Events" to keystroke "a" using command down'; sleep 1
+              gauche=${position%%,*}; haut=${position##*, }
+              /tmp/clic $((gauche + 123)) $((haut + 50)) gauche; sleep 1
+              screencapture -x captures/9-menu-taille.png
+              /tmp/clic $((gauche + 184)) $((haut + 178)) gauche; sleep 2
+              screencapture -x captures/9-taille.png
+            fi
             echo "::notice::clic $sorte en $x,$y : $(cat "$texte")"
             osascript -e 'tell application "Quill" to quit'; sleep 3
           done

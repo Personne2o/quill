@@ -8,6 +8,8 @@ Une page, votre texte, rien d'autre. Écrite en Rust avec [egui](https://github.
 - Fichiers `.txt` et `.md` ordinaires, en UTF-8.
 - Gras, centré et souligné : trois boutons en haut à gauche. Le fichier les garde en Markdown
   (`**gras**`, `<u>souligné</u>`, `<center>centré</center>`) ; sans mise en forme, c'est du texte pur.
+- Taille des caractères : le bouton « AA », à côté, propose petit, normal, grand et très grand pour le texte
+  sélectionné ou pour la suite de la frappe. Le fichier la garde ainsi : `<font size="5">grand</font>`.
 - Correcteur français : les fautes d'orthographe et de grammaire sont soulignées d'un trait ondulé rouge.
   Clic droit sur le mot pour choisir une correction, ou l'ajouter au dictionnaire. Tout se fait sur
   l'ordinateur, sans internet.
@@ -24,7 +26,7 @@ Sur Mac, remplacez Ctrl par Cmd. Aide : Cmd + I. Plein écran : Ctrl + Cmd + F. 
 | Ctrl + Z / Y | Annuler / rétablir |
 | Ctrl + B / E / U | Gras / centrer / souligner |
 | Ctrl + D | Clair / sombre |
-| Ctrl + + / − / 0 | Taille du texte |
+| Ctrl + + / − / 0 | Agrandir / réduire l'affichage |
 | F11 | Plein écran |
 | F1 | Aide |
 

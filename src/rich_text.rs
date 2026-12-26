@@ -1,8 +1,8 @@
-//! Le texte et sa mise en forme : gras et souligné par caractère, centré par paragraphe.
+//! Le texte et sa mise en forme : gras, souligné et taille par caractère, centré par paragraphe.
 //!
-//! Dans le fichier, la mise en forme s'écrit en Markdown (`**gras**`) et avec deux balises
-//! que Markdown accepte (`<u>souligné</u>`, `<center>centré</center>`). Un texte sans mise
-//! en forme reste donc un fichier texte ordinaire.
+//! Dans le fichier, la mise en forme s'écrit en Markdown (`**gras**`) et avec des balises
+//! que Markdown accepte (`<u>souligné</u>`, `<center>centré</center>`, `<font size="5">grand</font>`).
+//! Un texte sans mise en forme reste donc un fichier texte ordinaire.
 
 use eframe::egui::TextBuffer;
 use eframe::egui::text::CharIndex;
@@ -12,6 +12,16 @@ use std::ops::Range;
 pub type Style = u8;
 pub const BOLD: Style = 1;
 pub const UNDERLINE: Style = 2;
+/// Les deux bits de la taille ; 0 est la taille normale.
+pub const SIZE: Style = 12;
+pub const SMALL: Style = 4;
+pub const LARGE: Style = 8;
+pub const HUGE: Style = 12;
+
+/// Les tailles et leur valeur dans `<font size>`, où 3 est la normale.
+const SIZE_TAGS: [(Style, &str); 3] =
+    [(SMALL, "<font size=\"2\">"), (LARGE, "<font size=\"5\">"), (HUGE, "<font size=\"6\">")];
+const SIZE_END: &str = "</font>";
 
 /// Caractère invisible glissé dans un `**` ou un `<u>` tapé tel quel, pour qu'il ne soit
 /// pas pris pour de la mise en forme à la relecture.
@@ -57,6 +67,10 @@ impl RichText {
 
     pub fn has_centered(&self) -> bool {
         self.centered.contains(&true)
+    }
+
+    pub fn has_sizes(&self) -> bool {
+        self.styles.iter().any(|s| s & SIZE != 0)
     }
 
     pub fn is_centered(&self, paragraph: usize) -> bool {
@@ -119,6 +133,35 @@ impl RichText {
         true
     }
 
+    /// Taille commune à la sélection, ou de la frappe à venir ; `None` si elle varie.
+    pub fn size(&self, selection: Range<usize>) -> Option<Style> {
+        if selection.is_empty() {
+            let style = self.pending.unwrap_or_else(|| self.style_at(selection.start));
+            return Some(style & SIZE);
+        }
+        let mut sizes = self.visible(&selection).map(|i| self.styles[i] & SIZE);
+        let first = sizes.next()?;
+        sizes.all(|size| size == first).then_some(first)
+    }
+
+    /// Change la taille. Sans sélection, elle s'applique à ce qu'on va taper.
+    /// Rend vrai si le texte lui-même a changé.
+    pub fn set_size(&mut self, selection: Range<usize>, size: Style) -> bool {
+        if selection.is_empty() {
+            let current = self.pending.unwrap_or_else(|| self.style_at(selection.start));
+            self.pending = Some(current & !SIZE | size);
+            return false;
+        }
+        for s in &mut self.styles[selection] {
+            *s = *s & !SIZE | size;
+        }
+        true
+    }
+
+    pub fn styles(&self) -> &[Style] {
+        &self.styles
+    }
+
     fn paragraph_at(&self, index: usize) -> usize {
         self.text.chars().take(index).filter(|&c| c == '\n').count()
     }
@@ -161,7 +204,7 @@ impl RichText {
         let mut style = 0;
         let mut at = 0;
         // Une marque fermante introuvable ne sera pas recherchée à nouveau.
-        let (mut no_bold, mut no_underline) = (false, false);
+        let (mut no_bold, mut no_underline, mut no_size) = (false, false, false);
         while let Some(c) = line[at..].chars().next() {
             let rest = &line[at..];
             if line[..at].ends_with('*') && rest.strip_prefix(JOINER).is_some_and(|r| r.starts_with('*')) {
@@ -193,6 +236,20 @@ impl RichText {
                     continue;
                 }
                 no_underline = true;
+            } else if style & SIZE != 0 && rest.starts_with(SIZE_END) {
+                style &= !SIZE;
+                at += SIZE_END.len();
+                continue;
+            } else if style & SIZE == 0
+                && !no_size
+                && let Some((size, tag)) = SIZE_TAGS.iter().find(|(_, tag)| rest.starts_with(tag))
+            {
+                if rest.contains(SIZE_END) {
+                    style |= size;
+                    at += tag.len();
+                    continue;
+                }
+                no_size = true;
             }
             self.push(c, style);
             at += c.len_utf8();
@@ -295,12 +352,23 @@ fn change_style(out: &mut String, from: Style, to: Style, protect: bool) {
         }
         out.push_str("**");
     };
-    // On ferme avant d'ouvrir, avec le gras à l'intérieur du souligné.
+    // On ferme avant d'ouvrir, avec le gras à l'intérieur du souligné, lui-même dans la taille.
     if bold_changes && from & BOLD != 0 {
         stars(out);
     }
-    if underline_changes {
-        out.push_str(if to & UNDERLINE != 0 { "<u>" } else { "</u>" });
+    if underline_changes && from & UNDERLINE != 0 {
+        out.push_str("</u>");
+    }
+    if from & SIZE != to & SIZE {
+        if from & SIZE != 0 {
+            out.push_str(SIZE_END);
+        }
+        if let Some((_, tag)) = SIZE_TAGS.iter().find(|(size, _)| *size == to & SIZE) {
+            out.push_str(tag);
+        }
+    }
+    if underline_changes && to & UNDERLINE != 0 {
+        out.push_str("<u>");
     }
     if bold_changes && to & BOLD != 0 {
         stars(out);
@@ -393,6 +461,26 @@ mod tests {
     }
 
     #[test]
+    fn sizes_are_written_and_read() {
+        let mut t = RichText::parse("Un grand titre");
+        assert!(t.set_size(3..8, HUGE));
+        t.toggle_style(3..8, BOLD);
+        let file = "Un <font size=\"6\">**grand**</font> titre";
+        assert_eq!(t.serialize(), file);
+        assert_eq!(RichText::parse(file), t);
+        assert_eq!((t.size(3..8), t.size(0..8), t.size(5..5)), (Some(HUGE), None, Some(HUGE)));
+        // Le gras et la taille sont indépendants.
+        t.toggle_style(3..8, BOLD);
+        t.set_size(0..14, SMALL);
+        assert_eq!(t.serialize(), "<font size=\"2\">Un grand titre</font>");
+        t.set_size(0..14, 0);
+        assert_eq!(t.serialize(), "Un grand titre");
+        assert!(!t.set_size(14..14, LARGE));
+        insert(&mut t, 14, "!");
+        assert_eq!(t.serialize(), "Un grand titre<font size=\"5\">!</font>");
+    }
+
+    #[test]
     fn typing_continues_the_style_unless_told_otherwise() {
         let mut t = RichText::parse("**ab**");
         insert(&mut t, 2, "c");
@@ -436,7 +524,7 @@ mod tests {
     /// Des milliers de textes au hasard, pleins de pièges : rien ne doit se perdre.
     #[test]
     fn nothing_is_lost_on_a_round_trip() {
-        let pieces = ["*", "**", "a", " ", "é", "\n", "<u>", "</u>", "<center>", "</center>", "<", "\u{2060}", "\\"];
+        let pieces = ["*", "**", "a", " ", "é", "\n", "<u>", "</u>", "<center>", "</center>", "<", "<font size=\"5\">", "</font>", "\u{2060}", "\\"];
         let mut seed = 42u64;
         let mut random = |n: usize| {
             seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
@@ -446,7 +534,7 @@ mod tests {
             let mut t = RichText::default();
             for _ in 0..random(9) {
                 let at = random(t.styles.len() + 1);
-                t.pending = Some(random(4) as Style);
+                t.pending = Some(random(16) as Style);
                 insert(&mut t, at, pieces[random(pieces.len())]);
                 if random(6) == 0 {
                     let at = random(t.styles.len() + 1);

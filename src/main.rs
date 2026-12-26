@@ -12,7 +12,7 @@ use document::{Document, SaveError, count_words};
 use eframe::egui::{self, Align, Align2, Color32, FontId, Key, Modifiers, ViewportCommand, vec2};
 use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
 use history::History;
-use rich_text::{BOLD, RichText, Style, UNDERLINE};
+use rich_text::{BOLD, HUGE, LARGE, RichText, SIZE, SMALL, Style, UNDERLINE};
 use settings::Settings;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -21,6 +21,12 @@ use std::time::{Duration, Instant};
 const IDLE: Duration = Duration::from_millis(800);
 /// … et au plus tard après ce délai si la frappe ne s'arrête pas.
 const MAX_WAIT: Duration = Duration::from_secs(10);
+
+const LINE_HEIGHT: f32 = 1.6;
+
+/// Les tailles au choix, par rapport à celle du texte courant.
+const TEXT_SIZES: [(Style, &str, f32); 4] =
+    [(SMALL, "Petit", 0.8), (0, "Normal", 1.0), (LARGE, "Grand", 1.35), (HUGE, "Très grand", 1.8)];
 
 const MAX_SUGGESTIONS: usize = 6;
 
@@ -39,7 +45,7 @@ const HELP: &[(&str, &str)] = if MAC {
         ("Cmd + B / U", "Gras / souligné"),
         ("Cmd + E", "Centrer"),
         ("Cmd + D", "Clair / sombre"),
-        ("Cmd + + / − / 0", "Taille du texte"),
+        ("Cmd + + / − / 0", "Agrandir / réduire l'affichage"),
         ("Ctrl + Cmd + F", "Plein écran"),
         ("Cmd + I", "Afficher ou fermer cette aide"),
     ]
@@ -53,7 +59,7 @@ const HELP: &[(&str, &str)] = if MAC {
         ("Ctrl + B / U", "Gras / souligné"),
         ("Ctrl + E", "Centrer"),
         ("Ctrl + D", "Clair / sombre"),
-        ("Ctrl + + / − / 0", "Taille du texte"),
+        ("Ctrl + + / − / 0", "Agrandir / réduire l'affichage"),
         ("F11", "Plein écran"),
         ("F1", "Afficher ou fermer cette aide"),
     ]
@@ -98,6 +104,7 @@ struct Quill {
 enum Format {
     Style(Style),
     Center,
+    Size(Style),
 }
 
 impl Quill {
@@ -447,6 +454,7 @@ impl Quill {
         let before = self.doc.text.clone();
         let changed = match format {
             Format::Style(style) => self.doc.text.toggle_style(range, style),
+            Format::Size(size) => self.doc.text.set_size(range, size),
             Format::Center => {
                 self.doc.text.toggle_centered(range);
                 true
@@ -543,8 +551,9 @@ impl Quill {
         let buttons = [
             (Format::Style(BOLD), text.has_style(range.clone(), BOLD), "Gras", "B"),
             (Format::Center, text.all_centered(range.clone()), "Centrer", "E"),
-            (Format::Style(UNDERLINE), text.has_style(range, UNDERLINE), "Souligner", "U"),
+            (Format::Style(UNDERLINE), text.has_style(range.clone(), UNDERLINE), "Souligner", "U"),
         ];
+        let size = text.size(range);
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.add_space(14.0);
@@ -558,10 +567,31 @@ impl Quill {
                     self.format(ui.ctx(), format);
                 }
             }
+            self.size_button(ui, size);
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(16.0);
                 self.save_light(ui);
             });
+        });
+    }
+
+    /// Le bouton « AA » et son menu ; `current` est vide si la sélection mêle les tailles.
+    fn size_button(&mut self, ui: &mut egui::Ui, current: Option<Style>) {
+        let response = format_button(ui, Format::Size(0), current != Some(0));
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, "Taille des caractères")
+        });
+        let popup = egui::Popup::menu(&response);
+        if !popup.is_open() {
+            response.on_hover_text("Taille des caractères");
+        }
+        popup.show(|ui| {
+            for (size, name, scale) in TEXT_SIZES {
+                let label = egui::RichText::new(name).size(15.0 * scale);
+                if ui.selectable_label(current == Some(size), label).clicked() {
+                    self.format(ui.ctx(), Format::Size(size));
+                }
+            }
         });
     }
 
@@ -664,7 +694,8 @@ impl Quill {
                 if let Some(wait) = self.checker.update(self.doc.text.text()) {
                     ui.ctx().request_repaint_after(wait);
                 }
-                underline_faults(ui, &output.galley, output.galley_pos, self.checker.faults(), size);
+                underline(ui, &output.galley, output.galley_pos, self.doc.text.styles());
+                underline_faults(ui, &output.galley, output.galley_pos, self.checker.faults());
                 // Sur Mac, Ctrl + clic vaut un clic droit.
                 let right = response.secondary_clicked()
                     || MAC && response.clicked() && ui.input(|i| i.modifiers.ctrl);
@@ -826,6 +857,15 @@ fn format_button(ui: &mut egui::Ui, format: Format, active: bool) -> egui::Respo
             let y = center.y + 9.0;
             painter.hline(center.x - 5.0..=center.x + 5.0, y, egui::Stroke::new(1.3, color));
         }
+    } else if let Format::Size(_) = format {
+        // Un petit A et un grand A, posés sur la même ligne.
+        for (x, size) in [(-7.0, 11.0), (4.0, 18.0)] {
+            let font = FontId::proportional(size);
+            let galley = painter.layout_no_wrap("A".to_owned(), font, color);
+            let baseline = galley.rows[0].glyphs[0].pos.y;
+            let at = center + vec2(x - galley.size().x / 2.0, 6.0 - baseline);
+            painter.galley(at, galley, color);
+        }
     } else {
         for (i, half) in [7.0, 4.5, 7.0, 4.5].into_iter().enumerate() {
             let y = center.y - 6.0 + 4.0 * i as f32;
@@ -833,6 +873,10 @@ fn format_button(ui: &mut egui::Ui, format: Format, active: bool) -> egui::Respo
         }
     }
     response
+}
+
+fn scale(style: Style) -> f32 {
+    TEXT_SIZES.iter().find(|(size, ..)| *size == style & SIZE).map_or(1.0, |(_, _, scale)| *scale)
 }
 
 /// Literata est une police variable : le gras n'est qu'un réglage de graisse.
@@ -851,17 +895,15 @@ fn layout(
     ink: Color32,
     wrap: f32,
 ) -> std::sync::Arc<egui::Galley> {
-    let format = |style: Style| TextFormat {
-        font_id: FontId::proportional(size),
-        color: ink,
-        line_height: Some((size * 1.6).round()),
-        coords: weight(style),
-        underline: if style & UNDERLINE != 0 {
-            egui::Stroke::new((size / 16.0).max(1.0), ink)
-        } else {
-            egui::Stroke::NONE
-        },
-        ..Default::default()
+    let format = |style: Style| {
+        let size = size * scale(style);
+        TextFormat {
+            font_id: FontId::proportional(size),
+            color: ink,
+            line_height: Some((size * LINE_HEIGHT).round()),
+            coords: weight(style),
+            ..Default::default()
+        }
     };
     let mut job = LayoutJob::default();
     job.wrap.max_width = wrap;
@@ -872,6 +914,12 @@ fn layout(
         job.append(&text.text()[range], 0.0, format(style));
     }
     let mut galley = ui.fonts_mut(|f| f.layout_job(job));
+    if text.has_sizes() {
+        let page = std::sync::Arc::make_mut(&mut galley);
+        for row in &mut page.rows {
+            align_baselines(row);
+        }
+    }
     if text.has_centered() {
         // egui n'aligne qu'un bloc entier : on décale nous-mêmes les lignes à centrer.
         let page = std::sync::Arc::make_mut(&mut galley);
@@ -889,37 +937,85 @@ fn layout(
     galley
 }
 
-/// Souligne les fautes d'un trait ondulé rouge.
-fn underline_faults(
+/// egui aligne le bas des lettres de tailles différentes ; on les pose sur la même ligne.
+fn align_baselines(row: &mut egui::epaint::text::PlacedRow) {
+    let tallest = row.glyphs.iter().max_by(|a, b| a.line_height.total_cmp(&b.line_height));
+    let Some(baseline) = tallest.map(|g| g.pos.y) else { return };
+    if row.glyphs.iter().all(|g| g.pos.y == baseline) {
+        return;
+    }
+    let row = std::sync::Arc::make_mut(&mut row.row);
+    let vertices = &mut row.visuals.mesh.vertices;
+    for i in 0..row.glyphs.len() {
+        let start = row.glyphs[i].first_vertex as usize;
+        let next = row.glyphs.get(i + 1).map(|g| g.first_vertex as usize);
+        let end = next.unwrap_or(row.visuals.glyph_vertex_range.end);
+        let glyph = &mut row.glyphs[i];
+        // Un nombre entier de points garde les lettres nettes.
+        let shift = (baseline - glyph.pos.y).round();
+        glyph.pos.y += shift;
+        for vertex in &mut vertices[start..end] {
+            vertex.pos.y += shift;
+        }
+    }
+}
+
+/// Les lignes visibles : position du premier caractère, ligne, coin en haut à gauche.
+fn visible_rows<'a>(
     ui: &egui::Ui,
-    galley: &egui::Galley,
+    galley: &'a egui::Galley,
     origin: egui::Pos2,
-    faults: &[Fault],
-    size: f32,
-) {
-    let red = rgb(if ui.visuals().dark_mode { 0xF0_7A_70 } else { 0xC9_30_2C });
-    let stroke = egui::Stroke::new((size / 15.0).max(1.0), red);
-    let (step, height) = (size * 0.11, size * 0.05);
+) -> impl Iterator<Item = (usize, &'a egui::epaint::text::PlacedRow, egui::Pos2)> {
     let visible = ui.clip_rect();
-    let mut start = 0;
-    for row in &galley.rows {
-        let end = start + row.char_count_excluding_newline().0;
+    let mut next = 0;
+    galley.rows.iter().filter_map(move |row| {
+        let start = next;
+        next += row.char_count_including_newline().0;
         let rect = row.rect().translate(origin.to_vec2());
-        if rect.max.y >= visible.min.y && rect.min.y <= visible.max.y {
-            let baseline = row.glyphs.first().map_or(0.0, |g| g.pos.y);
-            let y = rect.min.y + baseline + size * 0.24;
-            for fault in faults.iter().filter(|f| f.range.start < end && f.range.end > start) {
-                let x = |at: usize| rect.min.x + row.x_offset((at - start).into());
-                let (left, right) = (x(fault.range.start.max(start)), x(fault.range.end.min(end)));
-                let waves = ((right - left) / step).ceil().max(2.0) as usize;
-                let points = (0..=waves).map(|i| {
-                    let side = if i % 2 == 0 { height } else { -height };
-                    egui::pos2((left + i as f32 * step).min(right), y + side)
-                });
-                ui.painter().line(points.collect(), stroke);
+        let seen = rect.max.y >= visible.min.y && rect.min.y <= visible.max.y;
+        seen.then_some((start, row, rect.min))
+    })
+}
+
+fn underline(ui: &egui::Ui, galley: &egui::Galley, origin: egui::Pos2, styles: &[Style]) {
+    let ink = ui.visuals().text_color();
+    for (start, row, corner) in visible_rows(ui, galley, origin) {
+        let styled: Vec<_> = row.glyphs.iter().zip(&styles[start.min(styles.len())..]).collect();
+        // Une même suite a la même taille et le même soulignement.
+        for run in styled.chunk_by(|(a, i), (b, j)| {
+            a.line_height == b.line_height && *i & UNDERLINE == *j & UNDERLINE
+        }) {
+            let ((first, style), (last, _)) = (run[0], run[run.len() - 1]);
+            if style & UNDERLINE != 0 {
+                let size = first.line_height / LINE_HEIGHT;
+                let y = corner.y + first.pos.y + size * 0.17;
+                let stroke = egui::Stroke::new((size / 16.0).max(1.0), ink);
+                ui.painter().hline(corner.x + first.pos.x..=corner.x + last.max_x(), y, stroke);
             }
         }
-        start += row.char_count_including_newline().0;
+    }
+}
+
+/// Souligne les fautes d'un trait ondulé rouge.
+fn underline_faults(ui: &egui::Ui, galley: &egui::Galley, origin: egui::Pos2, faults: &[Fault]) {
+    let red = rgb(if ui.visuals().dark_mode { 0xF0_7A_70 } else { 0xC9_30_2C });
+    for (start, row, corner) in visible_rows(ui, galley, origin) {
+        let end = start + row.glyphs.len();
+        for fault in faults.iter().filter(|f| f.range.start < end && f.range.end > start) {
+            let (from, to) = (fault.range.start.max(start), fault.range.end.min(end));
+            let first = &row.glyphs[from - start];
+            let size = first.line_height / LINE_HEIGHT;
+            let (step, height) = (size * 0.11, size * 0.05);
+            let x = |at: usize| corner.x + row.x_offset((at - start).into());
+            let (left, right, y) = (x(from), x(to), corner.y + first.pos.y + size * 0.24);
+            let waves = ((right - left) / step).ceil().max(2.0) as usize;
+            let points = (0..=waves).map(|i| {
+                let side = if i % 2 == 0 { height } else { -height };
+                egui::pos2((left + i as f32 * step).min(right), y + side)
+            });
+            let stroke = egui::Stroke::new((size / 15.0).max(1.0), red);
+            ui.painter().line(points.collect(), stroke);
+        }
     }
 }
 
