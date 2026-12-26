@@ -52,8 +52,10 @@ jobs:
           osascript -e 'tell application "Quill" to quit' || true
           sleep 3
           if pgrep -x quill; then echo "::error::Quill ne se ferme pas"; exit 1; fi
-          grep -qxF '<center>**titre**</center>' "$data/brouillon.txt"
-          cat "$data/brouillon.txt"; echo; cat "$data/reglages.txt"
+          texte="$HOME/Documents/Quill/Texte 1.txt"
+          grep -qxF '<center>**titre**</center>' "$texte"
+          test ! -s "$data/brouillon.txt"
+          cat "$texte"; echo; cat "$data/reglages.txt"
           open dist/Quill.app; sleep 5; pgrep -x quill
           screencapture -x captures/8-reouverture.png
       - if: always()

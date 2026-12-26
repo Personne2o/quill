@@ -80,6 +80,11 @@ impl Document {
         }
     }
 
+    /// Vrai si personne d'autre n'a touché au fichier depuis notre dernier passage.
+    pub fn is_ours_on_disk(&self) -> bool {
+        self.stamp.is_some() && stamp(&self.path) == self.stamp
+    }
+
     /// Enregistre, sauf si le fichier a été modifié ailleurs entre-temps.
     pub fn save(&mut self) -> Result<(), SaveError> {
         let on_disk = stamp(&self.path);
@@ -112,6 +117,42 @@ impl Document {
         let text = self.text.serialize();
         if self.crlf { text.replace('\n', "\r\n") } else { text }
     }
+}
+
+/// Réserve dans `dir` le premier « Texte N.txt » libre, sans jamais en écraser un.
+pub fn new_auto_file(dir: &Path) -> io::Result<PathBuf> {
+    fs::create_dir_all(dir)?;
+    for n in 1.. {
+        let path = dir.join(format!("Texte {n}.txt"));
+        match fs::File::create_new(&path) {
+            Ok(_) => return Ok(path),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
+}
+
+/// Ce fichier porte-t-il encore le nom donné par `new_auto_file` ?
+pub fn is_auto_file(path: &Path, dir: &Path) -> bool {
+    let in_dir = fs::canonicalize(dir).is_ok_and(|dir| path.parent() == Some(&dir));
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    let number = name.strip_prefix("Texte ").and_then(|n| n.strip_suffix(".txt"));
+    in_dir && number.is_some_and(|n| n.parse::<u32>().is_ok())
+}
+
+/// Nom de fichier tiré de la première ligne du texte.
+pub fn suggested_name(text: &str) -> String {
+    let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("Sans titre");
+    let clean: String = line
+        .chars()
+        .map(|c| if c.is_control() || r#"\/:*?"<>|"#.contains(c) { ' ' } else { c })
+        .take(50)
+        .collect();
+    let words: Vec<&str> = clean.split_whitespace().collect();
+    let name = words.join(" ");
+    let name = name.trim_matches(['.', ' ']);
+    format!("{}.txt", if name.is_empty() { "Sans titre" } else { name })
 }
 
 fn stamp(path: &Path) -> Stamp {
@@ -208,5 +249,27 @@ mod tests {
         assert_eq!((d.text.serialize().as_str(), d.is_draft()), ("**idée**", true));
         d.save_as(&base.join("roman.txt")).unwrap();
         assert_eq!((d.title().as_str(), d.is_draft()), ("roman.txt", false));
+    }
+
+    #[test]
+    fn auto_files_never_replace_anything() {
+        let d = dir("auto").join("Quill");
+        let first = new_auto_file(&d).unwrap();
+        fs::write(&first, "à garder").unwrap();
+        let second = new_auto_file(&d).unwrap();
+        assert!(second.ends_with("Texte 2.txt"));
+        assert_eq!(fs::read_to_string(&first).unwrap(), "à garder");
+        let real = |p: &Path| fs::canonicalize(p).unwrap();
+        assert!(is_auto_file(&real(&second), &d));
+        fs::write(d.join("roman.txt"), "").unwrap();
+        assert!(!is_auto_file(&real(&d.join("roman.txt")), &d));
+        assert!(!is_auto_file(&real(&second), d.parent().unwrap()));
+    }
+
+    #[test]
+    fn names_come_from_the_first_line() {
+        assert_eq!(suggested_name("\n  Chapitre 1 : l'été ?\nsuite"), "Chapitre 1 l'été.txt");
+        assert_eq!(suggested_name("..."), "Sans titre.txt");
+        assert_eq!(suggested_name(""), "Sans titre.txt");
     }
 }

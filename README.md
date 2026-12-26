@@ -3,7 +3,8 @@
 Une page, votre texte, rien d'autre. Écrite en Rust avec [egui](https://github.com/emilk/egui).
 
 - Le texte s'enregistre tout seul, moins d'une seconde après la dernière frappe.
-- Sans nom de fichier, il est gardé comme brouillon et revient à la prochaine ouverture.
+- Dès les premiers mots, un nouveau texte devient un fichier dans `Documents/Quill` (« Texte 1.txt »…).
+  Ctrl + S lui donne le nom de votre choix.
 - Fichiers `.txt` et `.md` ordinaires, en UTF-8.
 - Gras, centré et souligné : trois boutons en haut à gauche. Le fichier les garde en Markdown
   (`**gras**`, `<u>souligné</u>`, `<center>centré</center>`) ; sans mise en forme, c'est du texte pur.
@@ -15,7 +16,7 @@ Sur Mac, remplacez Ctrl par Cmd. Aide : Cmd + I. Plein écran : Ctrl + Cmd + F. 
 | Raccourci | Action |
 |---|---|
 | Ctrl + N / O | Nouveau texte / ouvrir |
-| Ctrl + S | Enregistrer (donne un nom au brouillon) |
+| Ctrl + S | Enregistrer (ou donner un nom à un nouveau texte) |
 | Ctrl + Maj + S | Enregistrer sous |
 | Ctrl + Z / Y | Annuler / rétablir |
 | Ctrl + B / E / U | Gras / centrer / souligner |
@@ -24,7 +25,7 @@ Sur Mac, remplacez Ctrl par Cmd. Aide : Cmd + I. Plein écran : Ctrl + Cmd + F. 
 | F11 | Plein écran |
 | F1 | Aide |
 
-Le brouillon et les réglages sont dans `%APPDATA%\Quill` (Windows), `~/Library/Application Support/Quill` (Mac) ou `~/.local/share/Quill` (Linux).
+Les réglages sont dans `%APPDATA%\Quill` (Windows), `~/Library/Application Support/Quill` (Mac) ou `~/.local/share/Quill` (Linux).
 
 ## Compiler
 

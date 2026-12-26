@@ -28,7 +28,7 @@ const HELP: &[(&str, &str)] = if MAC {
     &[
         ("Cmd + N", "Nouveau texte"),
         ("Cmd + O", "Ouvrir"),
-        ("Cmd + S", "Enregistrer"),
+        ("Cmd + S", "Donner un nom / enregistrer"),
         ("Cmd + Maj + S", "Enregistrer sous"),
         ("Cmd + Z / Maj + Z", "Annuler / rétablir"),
         ("Cmd + B / U", "Gras / souligné"),
@@ -42,7 +42,7 @@ const HELP: &[(&str, &str)] = if MAC {
     &[
         ("Ctrl + N", "Nouveau texte"),
         ("Ctrl + O", "Ouvrir"),
-        ("Ctrl + S", "Enregistrer"),
+        ("Ctrl + S", "Donner un nom / enregistrer"),
         ("Ctrl + Maj + S", "Enregistrer sous"),
         ("Ctrl + Z / Y", "Annuler / rétablir"),
         ("Ctrl + B / U", "Gras / souligné"),
@@ -124,6 +124,10 @@ impl Quill {
             cursor: None,
         };
         app.remember();
+        // Un brouillon resté d'une version précédente devient tout de suite un fichier.
+        if app.doc.is_draft() && app.message.is_none() {
+            app.name_draft();
+        }
         Ok(app)
     }
 
@@ -151,10 +155,37 @@ impl Quill {
         self.remember();
     }
 
+    /// Donne un vrai fichier au texte qui n'en a pas encore. En cas d'échec, il reste un
+    /// brouillon, enregistré à part comme avant.
+    fn name_draft(&mut self) {
+        if !self.doc.is_draft() || self.doc.text.text().trim().is_empty() {
+            return;
+        }
+        let Some(path) = settings::texts_dir().and_then(|d| document::new_auto_file(&d).ok())
+        else {
+            return;
+        };
+        if self.doc.save_as(&path).is_ok() {
+            self.clear_draft();
+            self.remember();
+        } else {
+            let _ = std::fs::remove_file(&path); // vide : on vient de le créer
+        }
+    }
+
+    /// Le fichier porte-t-il encore un nom choisi par Quill (« Texte 1.txt ») ?
+    fn has_auto_name(&self) -> bool {
+        settings::texts_dir().is_some_and(|d| document::is_auto_file(self.doc.path(), &d))
+    }
+
     /// Enregistre sans rien demander. Renvoie faux si le texte n'est pas sur le disque.
     fn autosave(&mut self) -> bool {
         self.first_edit = None;
         self.last_edit = None;
+        if !self.doc.dirty {
+            return true;
+        }
+        self.name_draft();
         if !self.doc.dirty {
             return true;
         }
@@ -178,7 +209,7 @@ impl Quill {
 
     /// Ctrl+S.
     fn save(&mut self, frame: &eframe::Frame) -> bool {
-        if self.doc.is_draft() {
+        if self.doc.is_draft() || (self.has_auto_name() && self.autosave()) {
             return self.save_as(frame);
         }
         // `save` et non `autosave` : on vérifie le disque même sans modification.
@@ -217,15 +248,29 @@ impl Quill {
 
     fn save_as(&mut self, frame: &eframe::Frame) -> bool {
         let was_draft = self.doc.is_draft();
-        let name = if was_draft { "Sans titre.txt".to_owned() } else { self.doc.title() };
-        let Some(path) = save_dialog(frame).set_file_name(name).save_file() else {
+        let auto = self.has_auto_name().then(|| self.doc.path().to_owned());
+        let name = if was_draft || auto.is_some() {
+            document::suggested_name(self.doc.text.text())
+        } else {
+            self.doc.title()
+        };
+        let mut dialog = save_dialog(frame).set_file_name(name);
+        if let Some(dir) = auto.as_ref().and_then(|_| settings::texts_dir()) {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(path) = dialog.save_file() else {
             return false;
         };
+        // Le fichier au nom automatique sera remplacé par le nouveau, sauf s'il a changé.
+        let auto = auto.filter(|_| self.doc.is_ours_on_disk());
         if let Err(e) = self.doc.save_as(&path) {
             self.message = Some(format!("Non enregistré : {e}"));
             return false;
         }
         self.message = Some("Enregistré".to_owned());
+        if let Some(auto) = auto.filter(|auto| auto != self.doc.path()) {
+            let _ = std::fs::remove_file(auto);
+        }
         if was_draft {
             self.clear_draft();
         }
@@ -451,20 +496,25 @@ impl Quill {
             let stroke = egui::Stroke::new(1.5, green);
             painter.circle_stroke(center, 8.0, stroke);
             painter.line(vec![at(-3.5, 0.3), at(-1.0, 2.8), at(3.7, -2.6)], stroke);
-            if self.doc.is_draft() { "Brouillon enregistré" } else { "Texte enregistré" }
+            if self.doc.is_draft() {
+                "Brouillon enregistré".to_owned()
+            } else {
+                let path = self.doc.path().display().to_string();
+                format!("Enregistré dans {}", path.trim_start_matches(r"\\?\"))
+            }
         } else if self.first_edit.is_some() {
             let weak = ui.visuals().weak_text_color();
             for x in [-4.5, 0.0, 4.5] {
                 painter.circle_filled(at(x, 0.0), 1.4, weak);
             }
-            "Enregistrement…"
+            "Enregistrement…".to_owned()
         } else {
             let orange = rgb(if dark { 0xE8_A5_60 } else { 0xB0_57_10 });
             let stroke = egui::Stroke::new(1.5, orange);
             painter.circle_stroke(center, 8.0, stroke);
             painter.line_segment([at(0.0, -4.0), at(0.0, 1.0)], stroke);
             painter.circle_filled(at(0.0, 3.8), 1.0, orange);
-            "Non enregistré"
+            "Non enregistré".to_owned()
         };
         response.on_hover_text(hint);
     }

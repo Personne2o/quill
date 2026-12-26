@@ -64,6 +64,12 @@ pub fn data_dir() -> PathBuf {
     dir
 }
 
+/// Dossier où les nouveaux textes deviennent des fichiers.
+pub fn texts_dir() -> Option<PathBuf> {
+    let documents = dirs::document_dir().or_else(|| Some(dirs::home_dir()?.join("Documents")))?;
+    Some(documents.join("Quill"))
+}
+
 fn base_dir() -> PathBuf {
     let var = |name| env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     if cfg!(windows) {
