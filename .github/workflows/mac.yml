@@ -78,7 +78,7 @@ jobs:
             printf 'gatau' > "$texte"
             open dist/Quill.app; sleep 8
             position=$(osascript -e 'tell application "System Events" to tell process "quill" to get position of window 1')
-            x=$(( ${position%%,*} + 180 )); y=$(( ${position##*, } + 135 ))
+            x=$(( ${position%%,*} + 215 )); y=$(( ${position##*, } + 115 ))
             /tmp/clic $x $y $sorte; sleep 2
             screencapture -x "captures/9-menu-$sorte.png"
             /tmp/clic $((x + 25)) $((y + 51)) gauche; sleep 2
