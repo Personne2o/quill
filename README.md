@@ -5,6 +5,9 @@ Une page, votre texte, rien d'autre. Écrite en Rust avec [egui](https://github.
 - Le texte s'enregistre tout seul, moins d'une seconde après la dernière frappe.
 - Sans nom de fichier, il est gardé comme brouillon et revient à la prochaine ouverture.
 - Fichiers `.txt` et `.md` ordinaires, en UTF-8.
+- Gras, centré et souligné : trois boutons en haut à gauche. Le fichier les garde en Markdown
+  (`**gras**`, `<u>souligné</u>`, `<center>centré</center>`) ; sans mise en forme, c'est du texte pur.
+- En haut à droite, une coche verte indique que le texte est enregistré.
 - Le nom du fichier et le nombre de mots s'effacent pendant la frappe ; bougez la souris pour les revoir.
 
 Sur Mac, remplacez Ctrl par Cmd. Aide : Cmd + I. Plein écran : Ctrl + Cmd + F. Rétablir : Cmd + Maj + Z.
@@ -15,6 +18,7 @@ Sur Mac, remplacez Ctrl par Cmd. Aide : Cmd + I. Plein écran : Ctrl + Cmd + F. 
 | Ctrl + S | Enregistrer (donne un nom au brouillon) |
 | Ctrl + Maj + S | Enregistrer sous |
 | Ctrl + Z / Y | Annuler / rétablir |
+| Ctrl + B / E / U | Gras / centrer / souligner |
 | Ctrl + D | Clair / sombre |
 | Ctrl + + / − / 0 | Taille du texte |
 | F11 | Plein écran |

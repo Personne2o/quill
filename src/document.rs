@@ -1,5 +1,6 @@
 //! Le texte en cours et sa sauvegarde sur le disque, sans rien d'affichage.
 
+use crate::rich_text::RichText;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -22,7 +23,7 @@ impl From<io::Error> for SaveError {
 type Stamp = Option<(SystemTime, u64)>;
 
 pub struct Document {
-    pub text: String,
+    pub text: RichText,
     pub dirty: bool,
     path: PathBuf,
     is_draft: bool,
@@ -39,7 +40,7 @@ impl Document {
         let raw = fs::read_to_string(&path)?;
         let crlf = raw.contains("\r\n");
         Ok(Self {
-            text: if crlf { raw.replace("\r\n", "\n") } else { raw },
+            text: RichText::parse(&if crlf { raw.replace("\r\n", "\n") } else { raw }),
             dirty: false,
             path,
             is_draft: false,
@@ -53,7 +54,7 @@ impl Document {
         match Self::open(path) {
             Ok(doc) => Ok(Self { is_draft: true, ..doc }),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self {
-                text: String::new(),
+                text: RichText::default(),
                 dirty: false,
                 path: path.to_owned(),
                 is_draft: true,
@@ -108,11 +109,8 @@ impl Document {
     }
 
     fn encoded(&self) -> String {
-        if self.crlf {
-            self.text.replace('\n', "\r\n")
-        } else {
-            self.text.clone()
-        }
+        let text = self.text.serialize();
+        if self.crlf { text.replace('\n', "\r\n") } else { text }
     }
 }
 
@@ -171,8 +169,8 @@ mod tests {
         let p = dir("crlf").join("a.txt");
         fs::write(&p, "un\r\ndeux\r\n").unwrap();
         let mut d = Document::open(&p).unwrap();
-        assert_eq!(d.text, "un\ndeux\n");
-        d.text.push_str("été\n");
+        assert_eq!(d.text.text(), "un\ndeux\n");
+        d.text = RichText::parse("un\ndeux\nété\n");
         d.save().unwrap();
         assert_eq!(fs::read_to_string(&p).unwrap(), "un\r\ndeux\r\nété\r\n");
         assert_eq!(fs::read_dir(p.parent().unwrap()).unwrap().count(), 1);
@@ -183,7 +181,7 @@ mod tests {
         let p = dir("conflict").join("a.txt");
         fs::write(&p, "a").unwrap();
         let mut d = Document::open(&p).unwrap();
-        d.text = "à moi".into();
+        d.text = RichText::parse("à moi");
         fs::write(&p, "changé ailleurs").unwrap();
         assert!(matches!(d.save(), Err(SaveError::Conflict)));
         assert_eq!(fs::read_to_string(&p).unwrap(), "changé ailleurs");
@@ -204,10 +202,10 @@ mod tests {
         let base = dir("draft");
         let draft = base.join("sous/brouillon.txt");
         let mut d = Document::draft(&draft).unwrap();
-        d.text = "idée".into();
+        d.text = RichText::parse("**idée**");
         d.save().unwrap();
         let mut d = Document::draft(&draft).unwrap();
-        assert_eq!((d.text.as_str(), d.is_draft()), ("idée", true));
+        assert_eq!((d.text.serialize().as_str(), d.is_draft()), ("**idée**", true));
         d.save_as(&base.join("roman.txt")).unwrap();
         assert_eq!((d.title().as_str(), d.is_draft()), ("roman.txt", false));
     }

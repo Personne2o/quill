@@ -45,12 +45,17 @@ jobs:
           touche 'keystroke "i" using command down' 2 4-aide-fermee
           touche 'keystroke "f" using {command down, control down}' 4 5-plein-ecran
           touche 'keystroke "f" using {command down, control down}' 4 6-fenetre
+          touche 'key code 36' 1 7-ligne
+          touche 'keystroke "e" using command down' 1 7-centre
+          touche 'keystroke "b" using command down' 1 7-gras
+          touche 'keystroke "titre"' 3 7-mise-en-forme
           osascript -e 'tell application "Quill" to quit' || true
           sleep 3
           if pgrep -x quill; then echo "::error::Quill ne se ferme pas"; exit 1; fi
+          grep -qxF '<center>**titre**</center>' "$data/brouillon.txt"
           cat "$data/brouillon.txt"; echo; cat "$data/reglages.txt"
           open dist/Quill.app; sleep 5; pgrep -x quill
-          screencapture -x captures/7-reouverture.png
+          screencapture -x captures/8-reouverture.png
       - if: always()
         run: ls -t ~/Library/Logs/DiagnosticReports/quill* 2>/dev/null | head -1 | xargs -I{} head -c 6000 {}
       - uses: actions/upload-artifact@v4

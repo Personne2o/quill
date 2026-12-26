@@ -1,10 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod document;
+mod history;
+mod rich_text;
 mod settings;
 
 use document::{Document, SaveError, count_words};
 use eframe::egui::{self, Align, Align2, Color32, FontId, Key, Modifiers, ViewportCommand, vec2};
+use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
+use history::History;
+use rich_text::{BOLD, RichText, Style, UNDERLINE};
 use settings::Settings;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -26,6 +31,8 @@ const HELP: &[(&str, &str)] = if MAC {
         ("Cmd + S", "Enregistrer"),
         ("Cmd + Maj + S", "Enregistrer sous"),
         ("Cmd + Z / Maj + Z", "Annuler / rétablir"),
+        ("Cmd + B / U", "Gras / souligné"),
+        ("Cmd + E", "Centrer"),
         ("Cmd + D", "Clair / sombre"),
         ("Cmd + + / − / 0", "Taille du texte"),
         ("Ctrl + Cmd + F", "Plein écran"),
@@ -38,6 +45,8 @@ const HELP: &[(&str, &str)] = if MAC {
         ("Ctrl + S", "Enregistrer"),
         ("Ctrl + Maj + S", "Enregistrer sous"),
         ("Ctrl + Z / Y", "Annuler / rétablir"),
+        ("Ctrl + B / U", "Gras / souligné"),
+        ("Ctrl + E", "Centrer"),
         ("Ctrl + D", "Clair / sombre"),
         ("Ctrl + + / − / 0", "Taille du texte"),
         ("F11", "Plein écran"),
@@ -71,6 +80,15 @@ struct Quill {
     typing: bool,
     message: Option<String>,
     help: bool,
+    history: History,
+    /// Position du curseur à l'image précédente.
+    cursor: Option<CCursorRange>,
+}
+
+#[derive(Clone, Copy)]
+enum Format {
+    Style(Style),
+    Center,
 }
 
 impl Quill {
@@ -94,7 +112,7 @@ impl Quill {
         let mut app = Self {
             dir,
             settings,
-            words: count_words(&doc.text),
+            words: count_words(doc.text.text()),
             doc,
             doc_id: 0,
             first_edit: None,
@@ -102,6 +120,8 @@ impl Quill {
             typing: false,
             message,
             help: false,
+            history: History::default(),
+            cursor: None,
         };
         app.remember();
         Ok(app)
@@ -120,9 +140,11 @@ impl Quill {
     }
 
     fn show(&mut self, doc: Document) {
-        self.words = count_words(&doc.text);
+        self.words = count_words(doc.text.text());
         self.doc = doc;
         self.doc_id += 1;
+        self.history = History::default();
+        self.cursor = None;
         self.first_edit = None;
         self.last_edit = None;
         self.message = None;
@@ -222,7 +244,7 @@ impl Quill {
         if !self.doc.is_draft() {
             return self.autosave() || self.save(frame);
         }
-        if self.doc.text.trim().is_empty() {
+        if self.doc.text.text().trim().is_empty() {
             return true;
         }
         match ask(
@@ -276,6 +298,22 @@ impl Quill {
         if let Some(modifiers) = command(Key::S) {
             if modifiers.shift { self.save_as(frame) } else { self.save(frame) };
         }
+        for (key, format) in [
+            (Key::B, Format::Style(BOLD)),
+            (Key::U, Format::Style(UNDERLINE)),
+            (Key::E, Format::Center),
+        ] {
+            if pressed(key) {
+                self.format(ctx, format);
+            }
+        }
+        // L'annulation intégrée au champ de texte ignorerait la mise en forme.
+        if let Some(modifiers) = command(Key::Z) {
+            self.undo(ctx, modifiers.shift);
+        }
+        if pressed(Key::Y) {
+            self.undo(ctx, true);
+        }
         if pressed(Key::D) {
             let dark = ctx.theme() == egui::Theme::Light;
             ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
@@ -318,29 +356,139 @@ impl Quill {
         }
     }
 
+    fn text_id(&self) -> egui::Id {
+        egui::Id::unique("texte").with(self.doc_id)
+    }
+
+    fn selection(&self, ctx: &egui::Context) -> CCursorRange {
+        egui::TextEdit::load_state(ctx, self.text_id())
+            .and_then(|state| state.cursor.char_range())
+            .unwrap_or_else(|| {
+                CCursorRange::one(CCursor::new(self.doc.text.text().chars().count()))
+            })
+    }
+
+    /// À appeler après tout changement du texte.
+    fn edited(&mut self) {
+        let now = Instant::now();
+        self.doc.dirty = true;
+        self.words = count_words(self.doc.text.text());
+        self.first_edit.get_or_insert(now);
+        self.last_edit = Some(now);
+        if self.message.as_deref() == Some("Enregistré") {
+            self.message = None;
+        }
+    }
+
+    fn format(&mut self, ctx: &egui::Context, format: Format) {
+        let cursor = self.selection(ctx);
+        let range = char_range(cursor);
+        let before = self.doc.text.clone();
+        let changed = match format {
+            Format::Style(style) => self.doc.text.toggle_style(range, style),
+            Format::Center => {
+                self.doc.text.toggle_centered(range);
+                true
+            }
+        };
+        if changed {
+            self.history.record(before, cursor, false);
+            self.edited();
+        }
+    }
+
+    fn undo(&mut self, ctx: &egui::Context, redo: bool) {
+        let cursor = self.selection(ctx);
+        let Some(cursor) = self.history.step(&mut self.doc.text, cursor, redo) else { return };
+        let mut state = egui::TextEdit::load_state(ctx, self.text_id()).unwrap_or_default();
+        state.cursor.set_char_range(Some(cursor));
+        state.store(ctx, self.text_id());
+        self.cursor = Some(cursor);
+        self.edited();
+    }
+
+    /// Les trois boutons de mise en forme, et le témoin d'enregistrement.
+    fn toolbar(&mut self, ui: &mut egui::Ui) {
+        let range = char_range(self.selection(ui.ctx()));
+        let text = &self.doc.text;
+        let key = if MAC { "Cmd" } else { "Ctrl" };
+        let buttons = [
+            (Format::Style(BOLD), text.has_style(range.clone(), BOLD), "Gras", "B"),
+            (Format::Center, text.all_centered(range.clone()), "Centrer", "E"),
+            (Format::Style(UNDERLINE), text.has_style(range, UNDERLINE), "Souligner", "U"),
+        ];
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.add_space(14.0);
+            for (format, active, name, letter) in buttons {
+                let response = format_button(ui, format, active)
+                    .on_hover_text(format!("{name} ({key} + {letter})"));
+                response.widget_info(|| {
+                    egui::WidgetInfo::selected(egui::Role::Button, true, active, name)
+                });
+                if response.clicked() {
+                    self.format(ui.ctx(), format);
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(16.0);
+                self.save_light(ui);
+            });
+        });
+    }
+
+    fn save_light(&self, ui: &mut egui::Ui) {
+        if self.doc.is_draft() && !self.doc.dirty && self.doc.text.text().is_empty() {
+            return; // rien à enregistrer
+        }
+        let (rect, response) = ui.allocate_exact_size(vec2(20.0, 20.0), egui::Sense::hover());
+        let dark = ui.visuals().dark_mode;
+        let (center, painter) = (rect.center(), ui.painter());
+        let at = |x: f32, y: f32| center + vec2(x, y);
+        // Après un essai, `first_edit` est vide : un texte encore modifié a donc échoué.
+        let hint = if !self.doc.dirty {
+            let green = rgb(if dark { 0x8D_B8_92 } else { 0x4E_80_55 });
+            let stroke = egui::Stroke::new(1.5, green);
+            painter.circle_stroke(center, 8.0, stroke);
+            painter.line(vec![at(-3.5, 0.3), at(-1.0, 2.8), at(3.7, -2.6)], stroke);
+            if self.doc.is_draft() { "Brouillon enregistré" } else { "Texte enregistré" }
+        } else if self.first_edit.is_some() {
+            let weak = ui.visuals().weak_text_color();
+            for x in [-4.5, 0.0, 4.5] {
+                painter.circle_filled(at(x, 0.0), 1.4, weak);
+            }
+            "Enregistrement…"
+        } else {
+            let orange = rgb(if dark { 0xE8_A5_60 } else { 0xB0_57_10 });
+            let stroke = egui::Stroke::new(1.5, orange);
+            painter.circle_stroke(center, 8.0, stroke);
+            painter.line_segment([at(0.0, -4.0), at(0.0, 1.0)], stroke);
+            painter.circle_filled(at(0.0, 3.8), 1.0, orange);
+            "Non enregistré"
+        };
+        response.on_hover_text(hint);
+    }
+
     fn page(&mut self, ui: &mut egui::Ui) {
         let size = self.settings.size;
         let font = FontId::proportional(size);
         let ink = ui.visuals().text_color();
         let height = ui.available_height();
-        let id = egui::Id::unique("texte").with(self.doc_id);
+        let id = self.text_id();
+        let cursor_before = self.selection(ui.ctx());
+        // Copie pour l'annulation, seulement quand quelque chose peut changer.
+        let before = ui.input(|i| !i.events.is_empty()).then(|| self.doc.text.clone());
 
         let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap: f32| {
-            let mut job = egui::text::LayoutJob::simple(
-                text.as_str().to_owned(),
-                FontId::proportional(size),
-                ink,
-                wrap,
-            );
-            job.sections[0].format.line_height = Some((size * 1.6).round());
-            ui.fonts_mut(|f| f.layout_job(job))
+            let text = RichText::from_buffer(text);
+            layout(ui, text, size, ink, wrap)
         };
 
         egui::ScrollArea::vertical().id_salt(id).auto_shrink(false).show(ui, |ui| {
             // Environ 65 caractères par ligne, la longueur la plus confortable à lire.
             let width = (size * 32.0).min(ui.available_width() - 48.0);
             let side = ((ui.available_width() - width) / 2.0).max(0.0);
-            let top = (height * 0.12).round();
+            let top = (height * 0.07).round();
             ui.add_space(top);
             ui.horizontal_top(|ui| {
                 ui.add_space(side);
@@ -355,20 +503,17 @@ impl Quill {
                     .layouter(&mut layouter)
                     .show(ui);
                 let response = &output.response.response;
+                let cursor = self.selection(ui.ctx());
                 // Rien d'autre à l'écran : le texte garde toujours le clavier.
                 if !response.has_focus() {
                     response.request_focus();
                 }
                 if response.changed() {
-                    let now = Instant::now();
-                    self.doc.dirty = true;
-                    self.words = count_words(&self.doc.text);
-                    self.first_edit.get_or_insert(now);
-                    self.last_edit = Some(now);
-                    self.typing = true;
-                    if self.message.as_deref() == Some("Enregistré") {
-                        self.message = None;
+                    if let Some(before) = before {
+                        self.history.record(before, cursor_before, true);
                     }
+                    self.edited();
+                    self.typing = true;
                     // La ligne en cours ne colle jamais au bas de la fenêtre.
                     if let Some(range) = output.cursor_range {
                         let cursor = output
@@ -377,7 +522,11 @@ impl Quill {
                             .translate(output.galley_pos.to_vec2());
                         ui.scroll_to_rect(cursor.expand2(vec2(0.0, height * 0.25)), None);
                     }
+                } else if self.cursor.is_some_and(|c| char_range(c) != char_range(cursor)) {
+                    // Le curseur est parti ailleurs : le style choisi pour ici ne vaut plus.
+                    self.doc.text.pending = None;
                 }
+                self.cursor = Some(cursor);
             });
             ui.add_space(height * 0.4);
         });
@@ -417,6 +566,11 @@ impl eframe::App for Quill {
             .show_separator_line(false)
             .frame(egui::Frame::NONE.fill(paper))
             .show(ui, |ui| self.status(ui));
+        egui::Panel::top("haut")
+            .exact_size(44.0)
+            .show_separator_line(false)
+            .frame(egui::Frame::NONE.fill(paper))
+            .show(ui, |ui| self.toolbar(ui));
         egui::CentralPanel::no_frame()
             .frame(egui::Frame::NONE.fill(paper))
             .show(ui, |ui| self.page(ui));
@@ -492,6 +646,100 @@ impl eframe::App for Quill {
     }
 }
 
+fn char_range(cursor: CCursorRange) -> std::ops::Range<usize> {
+    let range = cursor.as_sorted_char_range();
+    range.start.0..range.end.0
+}
+
+fn format_button(ui: &mut egui::Ui, format: Format, active: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(28.0, 28.0), egui::Sense::click());
+    let visuals = ui.visuals();
+    let (ink, weak) = (visuals.text_color(), visuals.weak_text_color());
+    let color = if active || response.hovered() { ink } else { weak };
+    let painter = ui.painter();
+    if active {
+        painter.rect_filled(rect, 6.0, visuals.selection.bg_fill);
+    } else if response.hovered() {
+        painter.rect_filled(rect, 6.0, weak.gamma_multiply(0.18));
+    }
+    let center = rect.center();
+    if let Format::Style(style) = format {
+        let letter = if style == BOLD { "G" } else { "S" };
+        let format = TextFormat {
+            font_id: FontId::proportional(16.0),
+            color,
+            coords: weight(style),
+            ..Default::default()
+        };
+        let galley = painter.layout_job(LayoutJob::single_section(letter.to_owned(), format));
+        painter.galley(center - galley.size() / 2.0, galley, color);
+        if style == UNDERLINE {
+            let y = center.y + 9.0;
+            painter.hline(center.x - 5.0..=center.x + 5.0, y, egui::Stroke::new(1.3, color));
+        }
+    } else {
+        for (i, half) in [7.0, 4.5, 7.0, 4.5].into_iter().enumerate() {
+            let y = center.y - 6.0 + 4.0 * i as f32;
+            painter.hline(center.x - half..=center.x + half, y, egui::Stroke::new(1.5, color));
+        }
+    }
+    response
+}
+
+/// Literata est une police variable : le gras n'est qu'un réglage de graisse.
+fn weight(style: Style) -> egui::epaint::text::VariationCoords {
+    if style & BOLD != 0 {
+        egui::epaint::text::VariationCoords::new([(b"wght", 700.0)])
+    } else {
+        Default::default()
+    }
+}
+
+fn layout(
+    ui: &egui::Ui,
+    text: &RichText,
+    size: f32,
+    ink: Color32,
+    wrap: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let format = |style: Style| TextFormat {
+        font_id: FontId::proportional(size),
+        color: ink,
+        line_height: Some((size * 1.6).round()),
+        coords: weight(style),
+        underline: if style & UNDERLINE != 0 {
+            egui::Stroke::new((size / 16.0).max(1.0), ink)
+        } else {
+            egui::Stroke::NONE
+        },
+        ..Default::default()
+    };
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = wrap;
+    if text.text().is_empty() {
+        job.append("", 0.0, format(0));
+    }
+    for (range, style) in text.runs() {
+        job.append(&text.text()[range], 0.0, format(style));
+    }
+    let mut galley = ui.fonts_mut(|f| f.layout_job(job));
+    if text.has_centered() {
+        // egui n'aligne qu'un bloc entier : on décale nous-mêmes les lignes à centrer.
+        let page = std::sync::Arc::make_mut(&mut galley);
+        let mut paragraph = 0;
+        page.mesh_bounds = egui::Rect::NOTHING;
+        for row in &mut page.rows {
+            if text.is_centered(paragraph) {
+                row.pos.x += ((wrap - row.row.size.x) / 2.0).max(0.0).round();
+            }
+            page.mesh_bounds |= row.row.visuals.mesh_bounds.translate(row.pos.to_vec2());
+            page.rect.max.x = page.rect.max.x.max(row.pos.x + row.row.size.x);
+            paragraph += usize::from(row.ends_with_newline);
+        }
+    }
+    galley
+}
+
 /// Retire des événements un appui sur Ctrl (Cmd sur Mac) + `key`, et rend ses modificateurs.
 ///
 /// On lit ceux de l'événement : ceux de l'instant ont pu être relâchés entre-temps.
@@ -522,7 +770,11 @@ fn style(ctx: &egui::Context) {
         .insert(0, "literata".into());
     ctx.set_fonts(fonts);
     // Ctrl + et − règlent la taille du texte, pas l'échelle de toute la fenêtre.
-    ctx.options_mut(|o| o.zoom_with_keyboard = false);
+    ctx.options_mut(|o| {
+        o.zoom_with_keyboard = false;
+        // Cliquer sur un bouton ne doit pas faire perdre la sélection du texte.
+        o.input_options.surrender_focus_on = egui::SurrenderFocusOn::Never;
+    });
 
     let themes = [
         (egui::Theme::Light, 0xFA_F8_F3, 0x2B_29_26, 0x77_72_6A, 0xD9_E4_EC),
