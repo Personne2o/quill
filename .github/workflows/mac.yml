@@ -58,6 +58,34 @@ jobs:
           cat "$texte"; echo; cat "$data/reglages.txt"
           open dist/Quill.app; sleep 5; pgrep -x quill
           screencapture -x captures/8-reouverture.png
+          osascript -e 'tell application "Quill" to quit'; sleep 3
+          cat > /tmp/clic.swift <<'FIN'
+          import CoreGraphics
+          import Foundation
+          let a = CommandLine.arguments
+          let p = CGPoint(x: Double(a[1])!, y: Double(a[2])!)
+          let (down, up, button): (CGEventType, CGEventType, CGMouseButton) =
+              a[3] == "droit" ? (.rightMouseDown, .rightMouseUp, .right) : (.leftMouseDown, .leftMouseUp, .left)
+          for type in [CGEventType.mouseMoved, down, up] {
+              let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: p, mouseButton: button)!
+              if a[3] == "ctrl" { event.flags = .maskControl }
+              event.post(tap: .cghidEventTap)
+              usleep(200_000)
+          }
+          FIN
+          swiftc -o /tmp/clic /tmp/clic.swift
+          for sorte in droit ctrl; do
+            printf 'gatau' > "$texte"
+            open dist/Quill.app; sleep 8
+            position=$(osascript -e 'tell application "System Events" to tell process "quill" to get position of window 1')
+            x=$(( ${position%%,*} + 180 )); y=$(( ${position##*, } + 135 ))
+            /tmp/clic $x $y $sorte; sleep 2
+            screencapture -x "captures/9-menu-$sorte.png"
+            /tmp/clic $((x + 25)) $((y + 51)) gauche; sleep 2
+            screencapture -x "captures/9-corrige-$sorte.png"
+            echo "::notice::clic $sorte en $x,$y : $(cat "$texte")"
+            osascript -e 'tell application "Quill" to quit'; sleep 3
+          done
       - if: always()
         run: ls -t ~/Library/Logs/DiagnosticReports/quill* 2>/dev/null | head -1 | xargs -I{} head -c 6000 {}
       - uses: actions/upload-artifact@v4

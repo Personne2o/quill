@@ -1,10 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod checker;
 mod document;
+mod french;
 mod history;
 mod rich_text;
 mod settings;
 
+use checker::{Checker, Fault};
 use document::{Document, SaveError, count_words};
 use eframe::egui::{self, Align, Align2, Color32, FontId, Key, Modifiers, ViewportCommand, vec2};
 use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
@@ -18,6 +21,8 @@ use std::time::{Duration, Instant};
 const IDLE: Duration = Duration::from_millis(800);
 /// … et au plus tard après ce délai si la frappe ne s'arrête pas.
 const MAX_WAIT: Duration = Duration::from_secs(10);
+
+const MAX_SUGGESTIONS: usize = 6;
 
 const MAC: bool = cfg!(target_os = "macos");
 
@@ -83,6 +88,10 @@ struct Quill {
     history: History,
     /// Position du curseur à l'image précédente.
     cursor: Option<CCursorRange>,
+    checker: Checker,
+    /// Faute dont le menu de corrections est ouvert.
+    menu: Option<Fault>,
+    title: String,
 }
 
 #[derive(Clone, Copy)]
@@ -109,6 +118,10 @@ impl Quill {
             Some(doc) => doc,
             None => Document::draft(&dir.join("brouillon.txt"))?,
         };
+        let words = std::fs::read_to_string(dir.join("dictionnaire.txt")).unwrap_or_default();
+        let words = words.lines().map(|w| w.trim().to_lowercase()).collect();
+        let wake = ctx.clone();
+        let checker = Checker::new(words, french::load, move || wake.request_repaint());
         let mut app = Self {
             dir,
             settings,
@@ -122,6 +135,9 @@ impl Quill {
             help: false,
             history: History::default(),
             cursor: None,
+            checker,
+            menu: None,
+            title: String::new(),
         };
         app.remember();
         // Un brouillon resté d'une version précédente devient tout de suite un fichier.
@@ -445,11 +461,78 @@ impl Quill {
     fn undo(&mut self, ctx: &egui::Context, redo: bool) {
         let cursor = self.selection(ctx);
         let Some(cursor) = self.history.step(&mut self.doc.text, cursor, redo) else { return };
+        self.move_cursor(ctx, cursor);
+        self.edited();
+    }
+
+    fn move_cursor(&mut self, ctx: &egui::Context, cursor: CCursorRange) {
         let mut state = egui::TextEdit::load_state(ctx, self.text_id()).unwrap_or_default();
         state.cursor.set_char_range(Some(cursor));
         state.store(ctx, self.text_id());
         self.cursor = Some(cursor);
+    }
+
+    /// Menu du clic droit sur une faute.
+    fn corrections(&mut self, ui: &egui::Ui, response: &egui::Response, clicked: Option<usize>) {
+        if let Some(index) = clicked {
+            self.menu = self.checker.fault_at(index).cloned();
+        }
+        // La faute a pu disparaître depuis : on ne corrige jamais à un endroit périmé.
+        self.menu.take_if(|f| !self.checker.faults().contains(f));
+        let open = if self.menu.is_none() || response.clicked() && clicked.is_none() {
+            Some(false.into())
+        } else {
+            clicked.map(|_| true.into())
+        };
+        let popup = egui::Popup::menu(response).open_memory(open).at_pointer_fixed();
+        let Some(fault) = self.menu.clone() else {
+            popup.show(|_| ());
+            return;
+        };
+        popup.show(|ui| {
+            ui.set_max_width(320.0);
+            if !fault.message.is_empty() {
+                ui.weak(&fault.message);
+                ui.separator();
+            }
+            for suggestion in fault.suggestions.iter().take(MAX_SUGGESTIONS) {
+                if ui.button(suggestion).clicked() {
+                    self.correct(ui.ctx(), &fault, suggestion);
+                }
+            }
+            if fault.suggestions.is_empty() {
+                ui.weak("Pas de correction à proposer");
+            }
+            if fault.unknown_word {
+                ui.separator();
+                if ui.button("Ajouter au dictionnaire").clicked() {
+                    self.learn(&fault);
+                }
+            }
+        });
+        // Échap ferme le menu ; le texte garde le clavier.
+        if ui.input(|i| i.key_pressed(Key::Escape)) {
+            self.menu = None;
+        }
+    }
+
+    fn correct(&mut self, ctx: &egui::Context, fault: &Fault, with: &str) {
+        self.history.record(self.doc.text.clone(), self.selection(ctx), false);
+        self.doc.text.replace(fault.range.clone(), with);
+        let end = CCursor::new(fault.range.start + with.chars().count());
+        self.move_cursor(ctx, CCursorRange::one(end));
         self.edited();
+        self.menu = None;
+    }
+
+    fn learn(&mut self, fault: &Fault) {
+        let chars = self.doc.text.text().chars();
+        let word: String = chars.skip(fault.range.start).take(fault.range.len()).collect();
+        let words = self.checker.learn(&word);
+        if let Err(e) = document::write_atomic(&self.dir.join("dictionnaire.txt"), &words) {
+            self.message = Some(format!("Dictionnaire non enregistré : {e}"));
+        }
+        self.menu = None;
     }
 
     /// Les trois boutons de mise en forme, et le témoin d'enregistrement.
@@ -577,6 +660,19 @@ impl Quill {
                     self.doc.text.pending = None;
                 }
                 self.cursor = Some(cursor);
+
+                if let Some(wait) = self.checker.update(self.doc.text.text()) {
+                    ui.ctx().request_repaint_after(wait);
+                }
+                underline_faults(ui, &output.galley, output.galley_pos, self.checker.faults(), size);
+                // Sur Mac, Ctrl + clic vaut un clic droit.
+                let right = response.secondary_clicked()
+                    || MAC && response.clicked() && ui.input(|i| i.modifiers.ctrl);
+                let pointer = response.interact_pointer_pos().filter(|_| right);
+                let clicked = pointer.map(|p| {
+                    output.galley.cursor_from_pos(p - output.galley_pos).index.0
+                });
+                self.corrections(ui, response, clicked);
             });
             ui.add_space(height * 0.4);
         });
@@ -642,6 +738,7 @@ impl eframe::App for Quill {
                     ui.add_space(16.0);
                     ui.with_layout(egui::Layout::top_down(Align::Min), |ui| {
                         ui.weak("Votre texte s'enregistre tout seul.");
+                        ui.weak("Clic droit sur un mot souligné en rouge : corrections.");
                     });
                 });
         }
@@ -677,7 +774,9 @@ impl eframe::App for Quill {
         }
 
         let title = format!("{} — Quill", self.doc.title());
-        if ctx.input(|i| i.viewport().title.as_deref() != Some(&title)) {
+        // Comparé à notre copie : redemander le titre à chaque image empêcherait tout repos.
+        if self.title != title {
+            self.title.clone_from(&title);
             ctx.send_viewport_cmd(ViewportCommand::Title(title));
         }
     }
@@ -788,6 +887,40 @@ fn layout(
         }
     }
     galley
+}
+
+/// Souligne les fautes d'un trait ondulé rouge.
+fn underline_faults(
+    ui: &egui::Ui,
+    galley: &egui::Galley,
+    origin: egui::Pos2,
+    faults: &[Fault],
+    size: f32,
+) {
+    let red = rgb(if ui.visuals().dark_mode { 0xF0_7A_70 } else { 0xC9_30_2C });
+    let stroke = egui::Stroke::new((size / 15.0).max(1.0), red);
+    let (step, height) = (size * 0.11, size * 0.05);
+    let visible = ui.clip_rect();
+    let mut start = 0;
+    for row in &galley.rows {
+        let end = start + row.char_count_excluding_newline().0;
+        let rect = row.rect().translate(origin.to_vec2());
+        if rect.max.y >= visible.min.y && rect.min.y <= visible.max.y {
+            let baseline = row.glyphs.first().map_or(0.0, |g| g.pos.y);
+            let y = rect.min.y + baseline + size * 0.24;
+            for fault in faults.iter().filter(|f| f.range.start < end && f.range.end > start) {
+                let x = |at: usize| rect.min.x + row.x_offset((at - start).into());
+                let (left, right) = (x(fault.range.start.max(start)), x(fault.range.end.min(end)));
+                let waves = ((right - left) / step).ceil().max(2.0) as usize;
+                let points = (0..=waves).map(|i| {
+                    let side = if i % 2 == 0 { height } else { -height };
+                    egui::pos2((left + i as f32 * step).min(right), y + side)
+                });
+                ui.painter().line(points.collect(), stroke);
+            }
+        }
+        start += row.char_count_including_newline().0;
+    }
 }
 
 /// Retire des événements un appui sur Ctrl (Cmd sur Mac) + `key`, et rend ses modificateurs.

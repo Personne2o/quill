@@ -351,6 +351,15 @@ impl TextBuffer for RichText {
 }
 
 impl RichText {
+    /// Remplace un mot en gardant sa mise en forme.
+    pub fn replace(&mut self, range: Range<usize>, with: &str) {
+        self.pending = self.styles.get(range.start).copied();
+        let start = CharIndex(range.start);
+        self.delete_char_range(start..CharIndex(range.end));
+        self.insert_text(with, start);
+        self.pending = None;
+    }
+
     fn byte(&self, index: usize) -> usize {
         self.text.char_indices().nth(index).map_or(self.text.len(), |(at, _)| at)
     }
@@ -394,6 +403,15 @@ mod tests {
         insert(&mut t, 3, "\n");
         insert(&mut t, 4, "e");
         assert_eq!(t.serialize(), "**abc**\n**e**d");
+    }
+
+    #[test]
+    fn a_corrected_word_keeps_its_style() {
+        let mut t = RichText::parse("un **gatau** frais");
+        t.replace(3..8, "gâteau");
+        assert_eq!(t.serialize(), "un **gâteau** frais");
+        t.replace(0..2, "deux");
+        assert_eq!(t.serialize(), "deux **gâteau** frais");
     }
 
     #[test]
