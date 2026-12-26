@@ -265,20 +265,16 @@ impl Quill {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
-        // AltGr vaut Ctrl+Alt sous Windows : sans ce filtre, taper @ ou } en AZERTY
-        // déclencherait des raccourcis.
-        let pressed = |key| {
-            ctx.input_mut(|i| !i.modifiers.alt && i.consume_key(Modifiers::COMMAND, key))
-        };
-        let shift = ctx.input(|i| i.modifiers.shift);
+        let command = |key| ctx.input_mut(|i| take_command(&mut i.events, key));
+        let pressed = |key| command(key).is_some();
         if pressed(Key::N) {
             self.new_text(frame);
         }
         if pressed(Key::O) {
             self.open(frame);
         }
-        if pressed(Key::S) {
-            if shift { self.save_as(frame) } else { self.save(frame) };
+        if let Some(modifiers) = command(Key::S) {
+            if modifiers.shift { self.save_as(frame) } else { self.save(frame) };
         }
         if pressed(Key::D) {
             let dark = ctx.theme() == egui::Theme::Light;
@@ -309,8 +305,7 @@ impl Quill {
             self.help = !self.help;
         }
         let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
-        let mac_full = MAC
-            && ctx.input(|i| i.modifiers.mac_cmd && i.modifiers.ctrl && i.key_pressed(Key::F));
+        let mac_full = MAC && command(Key::F).is_some_and(|m| m.ctrl);
         if key(Key::F11) || mac_full {
             ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!full));
         }
@@ -497,6 +492,25 @@ impl eframe::App for Quill {
     }
 }
 
+/// Retire des événements un appui sur Ctrl (Cmd sur Mac) + `key`, et rend ses modificateurs.
+///
+/// On lit ceux de l'événement : ceux de l'instant ont pu être relâchés entre-temps.
+/// AltGr vaut Ctrl+Alt sous Windows : sans le filtre sur Alt, taper @ ou } en AZERTY
+/// déclencherait des raccourcis.
+fn take_command(events: &mut Vec<egui::Event>, key: Key) -> Option<Modifiers> {
+    let mut found = None;
+    events.retain(|event| match event {
+        egui::Event::Key { key: k, pressed: true, modifiers, .. }
+            if *k == key && modifiers.command && !modifiers.alt =>
+        {
+            found = Some(*modifiers);
+            false
+        }
+        _ => true,
+    });
+    found
+}
+
 fn style(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     let literata = egui::FontData::from_static(include_bytes!("../assets/Literata.ttf"));
@@ -580,5 +594,30 @@ fn ask(frame: &eframe::Frame, question: &str, [first, second, cancel]: [&str; 3]
         R::Custom(s) if s == first => Answer::First,
         R::Custom(s) if s == second => Answer::Second,
         _ => Answer::Cancel,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn press(key: Key, modifiers: Modifiers) -> egui::Event {
+        egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
+    }
+
+    #[test]
+    fn command_keeps_the_modifiers_of_the_key_press() {
+        let save_as = Modifiers::COMMAND | Modifiers::SHIFT;
+        let mut events = vec![press(Key::S, save_as), press(Key::A, Modifiers::NONE)];
+        assert!(take_command(&mut events, Key::S).is_some_and(|m| m.shift));
+        assert!(take_command(&mut events, Key::S).is_none());
+        assert_eq!(events.len(), 1);
+    }
+
+    #[test]
+    fn alt_gr_is_not_a_shortcut() {
+        let mut events = vec![press(Key::Num0, Modifiers::COMMAND | Modifiers::ALT)];
+        assert!(take_command(&mut events, Key::Num0).is_none());
+        assert_eq!(events.len(), 1);
     }
 }
